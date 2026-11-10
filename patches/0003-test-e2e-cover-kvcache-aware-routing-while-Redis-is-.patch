@@ -1,0 +1,367 @@
+From e26a43ddbcd8238c1b11874374976a0c69df4444 Mon Sep 17 00:00:00 2001
+From: Shengboj0324 <shengbojmicheal8866@gmail.com>
+Date: Mon, 9 Nov 2026 21:21:29 -0800
+Subject: [PATCH 3/3] test(e2e): cover kvcache-aware routing while Redis is
+ unavailable
+
+Nothing in test/e2e/router takes Redis away: ensureRedis always makes
+it ready before the router starts. Add
+TestSchedulerPluginKVCacheAwareRedisUnavailable with two subtests on the
+existing three-replica KV-cache fixture:
+
+- outage during traffic: cache hits prefer the warmed pod; with Redis
+  scaled to zero every request still succeeds within 2 s and is counted
+  in kthena_router_kvcache_aware_errors_total{stage="redis"}; after
+  Redis returns (empty, as it has no persistence), a prompt warmed on a
+  different pod is routed there.
+- router starts while Redis is down: once Redis comes up, a newly
+  warmed prompt is routed to its pod without restarting the router.
+
+Each check warms a fresh prompt that starts with a random token and
+waits until the prompt's last complete block is indexed for the warmed
+pod. Prompts with a common first block make every pod that served one
+of them an owner of that block, and the resulting tie spreads requests;
+checking only the first block, as waitForKVCacheOwnership does, cannot
+tell the two cases apart.
+
+Redis replicas are restored by a cleanup registered before the outage.
+On failure the test logs pod states, the Redis endpoints, block owners
+in the Redis index, and the router's KVCacheAware, Redis and error log
+lines.
+
+Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
+---
+ test/e2e/router/plugins_redis_test.go | 321 ++++++++++++++++++++++++++
+ 1 file changed, 321 insertions(+)
+ create mode 100644 test/e2e/router/plugins_redis_test.go
+
+diff --git a/test/e2e/router/plugins_redis_test.go b/test/e2e/router/plugins_redis_test.go
+new file mode 100644
+index 00000000..8bdd77b9
+--- /dev/null
++++ b/test/e2e/router/plugins_redis_test.go
+@@ -0,0 +1,321 @@
++/*
++Copyright The Volcano Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package router
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/binary"
++	"fmt"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/redis/go-redis/v9"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++	backendmetrics "github.com/volcano-sh/kthena/pkg/kthena-router/backend/metrics"
++	"github.com/volcano-sh/kthena/pkg/kthena-router/common"
++	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins/tokenization"
++	plugincontext "github.com/volcano-sh/kthena/test/e2e/router/router-plugins/context"
++	"github.com/volcano-sh/kthena/test/e2e/utils"
++	corev1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/client-go/kubernetes"
++)
++
++const (
++	redisDeploymentName      = "redis-server"
++	redisPodSelector         = "app.kubernetes.io/name=redis"
++	redisOutageRequestCount  = 20
++	redisHitRequestCount     = 50
++	redisHitShareMin         = 0.9
++	redisOutageLatencyBudget = 2 * time.Second
++	kvCacheRedisErrorsMetric = "kthena_router_kvcache_aware_errors_total"
++	// The mock engine holds 8 KV blocks of 8 tokens and rejects longer requests
++	// through the router, so test prompts are kept at two complete blocks.
++	redisPromptFiller = "kv routing check across outage"
++)
++
++// TestSchedulerPluginKVCacheAwareRedisUnavailable checks that the kvcache-aware
++// plugin degrades to the other scorers while Redis is unreachable and resumes
++// cache-aware routing once Redis is back, both when Redis goes away during
++// traffic and when the router starts while Redis is down.
++//
++// Redis in this suite has no persistence, so ownership written before an outage
++// is gone afterwards; each recovery check warms a fresh prompt on a different pod
++// so that a pass cannot come from stale state.
++func TestSchedulerPluginKVCacheAwareRedisUnavailable(t *testing.T) {
++	ctx := context.Background()
++	t.Cleanup(ensureRedis(t, testCtx.KubeClient, kthenaNamespace))
++
++	pods := setupKVCacheFixture(t, testCtx.KubeClient, testNamespace, kthenaNamespace)
++	_ = utils.CreateModelServerFromFile(t, ctx, testCtx.KthenaClient, plugincontext.TestDataDir, testNamespace, "ModelServer-plugins-kvcache.yaml")
++	chatURL, metricsURL, restoreCfg := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
++	t.Cleanup(restoreCfg)
++	route := utils.CreateModelRouteFromFile(t, ctx, testCtx.KthenaClient, plugincontext.TestDataDir, testNamespace, "ModelRoute-plugins-kvcache.yaml")
++	model := route.Spec.ModelName
++	// Cleanups run last-in first-out: diagnostics are collected before Redis is
++	// restored, and the restore is registered before any outage starts.
++	t.Cleanup(func() { scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 1) })
++	t.Cleanup(func() { dumpRedisOutageDiagnostics(t, testCtx.KubeClient, kthenaNamespace) })
++
++	t.Run("outage during traffic", func(t *testing.T) {
++		requireCacheHits(t, chatURL, model, "redis outage baseline", pods[0], pods)
++
++		errorsBefore := kvCacheRedisErrors(t, metricsURL)
++		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 0)
++
++		messages := []utils.ChatMessage{utils.NewChatMessage("user", utils.RandomString(6)+" redis outage probe "+redisPromptFiller)}
++		latencies := make([]time.Duration, 0, redisOutageRequestCount)
++		for i := 0; i < redisOutageRequestCount; i++ {
++			start := time.Now()
++			resp := utils.SendChatRequestWithRetryQuiet(t, chatURL, model, messages, nil)
++			latencies = append(latencies, time.Since(start))
++			require.Equal(t, 200, resp.StatusCode, "request %d during the Redis outage: %s", i, resp.Body)
++		}
++		slices.Sort(latencies)
++		t.Logf("Redis outage: %d requests answered; latency min %v, median %v, max %v; all: %v",
++			len(latencies), latencies[0], latencies[len(latencies)/2], latencies[len(latencies)-1], latencies)
++		// Checked without stopping the subtest, so recovery is still exercised.
++		assert.Less(t, latencies[len(latencies)-1], redisOutageLatencyBudget, "an unreachable Redis must not stall requests")
++		require.Eventually(t, func() bool {
++			return kvCacheRedisErrors(t, metricsURL)-errorsBefore >= redisOutageRequestCount
++		}, 30*time.Second, time.Second, "kvcache-aware Redis errors were not counted")
++
++		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 1)
++		requireCacheHits(t, chatURL, model, "redis outage recovery", pods[1], pods)
++	})
++
++	t.Run("router starts while Redis is down", func(t *testing.T) {
++		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 0)
++		restarted := time.Now()
++		chatURL, _, restore := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
++		t.Cleanup(restore)
++		// The plugin is constructed, and its startup PING has failed, before this line is logged.
++		router := utils.GetRouterPod(t, testCtx.KubeClient, kthenaNamespace)
++		utils.WaitForPodLogsContain(t, testCtx.KubeClient, kthenaNamespace, router.Name, time.Since(restarted)+time.Minute,
++			[]string{"KVCacheAware: config indexMode=redis"}, time.Minute, time.Second)
++		utils.SendRouterChatRequests(t, chatURL, model, utils.RandomString(6)+" redis startup probe "+redisPromptFiller, 5)
++
++		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 1)
++		requireCacheHits(t, chatURL, model, "redis startup recovery", pods[2], pods)
++	})
++}
++
++// requireCacheHits warms a prompt starting with base on warmed and requires at
++// least redisHitShareMin of redisHitRequestCount routed requests for it to select
++// warmed.
++func requireCacheHits(t *testing.T, chatURL, model, base string, warmed corev1.Pod, pods []corev1.Pod) {
++	t.Helper()
++	prompt := warmUntilIndexed(t, warmed, model, base)
++	since := metav1.NewTime(time.Now())
++	utils.SendRouterChatRequests(t, chatURL, model, prompt, redisHitRequestCount)
++	time.Sleep(2 * time.Second) // access logs are flushed asynchronously
++	hits := utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, warmed.Name, since)
++	routed := utils.CountSelectedPodsInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, since, pods)
++	t.Logf("%q: %s selected %d/%d", prompt, warmed.Name, hits, routed)
++	if routed > 0 && float64(hits)/float64(routed) < redisHitShareMin {
++		for _, p := range pods {
++			t.Logf("diag %s selected %d", p.Name, utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, p.Name, since))
++		}
++		logKVCacheOwners(t, model)
++	}
++	require.GreaterOrEqual(t, routed, redisHitRequestCount/2, "expected access logs for the cache-hit requests")
++	require.GreaterOrEqual(t, float64(hits)/float64(routed), redisHitShareMin, "cache-hit requests did not prefer the warmed pod")
++}
++
++// warmUntilIndexed sends fresh prompts directly to pod until the Redis index lists
++// pod as owner of the prompt's last complete block, and returns that prompt.
++//
++// Each prompt starts with a random token and spans several blocks, so none of its
++// blocks is shared with another prompt in the suite: two prompts with a common
++// first block would make every pod that served either one an owner, and the
++// resulting tie would spread the requests. A new prompt per attempt is needed
++// because an engine emits BlockStored only when it stores a block; sending a
++// prompt whose blocks it already holds does not index them again.
++func warmUntilIndexed(t *testing.T, pod corev1.Pod, model, base string) string {
++	t.Helper()
++	tokenizerPort := utils.AllocateLocalPort(t)
++	tokenizerPF, err := utils.SetupPortForwardToPod(pod.Namespace, pod.Name, tokenizerPort, "8000")
++	require.NoError(t, err, "port-forward to tokenizer")
++	defer tokenizerPF.Close()
++	tokenizer, err := tokenization.NewRemoteTokenizer(tokenization.RemoteTokenizerConfig{
++		Engine:   tokenization.EngineVLLM,
++		Endpoint: "http://127.0.0.1:" + tokenizerPort,
++		Model:    model,
++	})
++	require.NoError(t, err)
++	extended, ok := tokenizer.(tokenization.ExtendedTokenizer)
++	require.True(t, ok, "vLLM tokenizer must support chat templates")
++
++	redisPort := utils.AllocateLocalPort(t)
++	redisPF, err := utils.SetupPortForward(kthenaNamespace, redisDeploymentName, redisPort, "6379")
++	require.NoError(t, err, "port-forward to Redis")
++	defer redisPF.Close()
++	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:" + redisPort})
++	defer client.Close()
++
++	owner := pod.Name + "." + pod.Namespace
++	deadline := time.Now().Add(kvCacheOwnershipWaitTimeout)
++	for attempt := 0; time.Now().Before(deadline); attempt++ {
++		prompt := fmt.Sprintf("%s-%d %s %s", utils.RandomString(6), attempt, base, redisPromptFiller)
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++		tokens, err := extended.TokenizeWithOptions(ctx, tokenization.TokenizeInput{
++			Type:                tokenization.ChatInput,
++			Messages:            []common.Message{{Role: "user", Content: prompt}},
++			AddGenerationPrompt: true,
++		})
++		cancel()
++		require.NoError(t, err, "tokenize %q", prompt)
++		full := len(tokens.Tokens) / kvCacheBlockSize
++		require.GreaterOrEqual(t, full, 2, "prompt %q must span at least two blocks", prompt)
++		key := fmt.Sprintf("%s:%s@%d", kvCacheOwnershipPrefix, model, blockHash(tokens.Tokens[(full-1)*kvCacheBlockSize:full*kvCacheBlockSize]))
++
++		utils.DirectChatToPod(t, pod, model, prompt, 1)
++		for range 5 {
++			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++			indexed, err := client.HExists(ctx, key, owner).Result()
++			cancel()
++			if err == nil && indexed {
++				t.Logf("warmed %q (%d tokens) on %s after %d attempt(s)", prompt, len(tokens.Tokens), pod.Name, attempt+1)
++				return prompt
++			}
++			time.Sleep(time.Second)
++		}
++	}
++	require.FailNow(t, "prompt never indexed", "no prompt starting with %q was indexed for %s", base, owner)
++	return ""
++}
++
++// blockHash is the Runtime's standardized hash of one block: SHA-256 over the
++// big-endian uint32 token IDs, first 8 bytes, sign bit cleared.
++func blockHash(tokens []int) uint64 {
++	buf := make([]byte, 4*len(tokens))
++	for i, id := range tokens {
++		binary.BigEndian.PutUint32(buf[i*4:], uint32(id))
++	}
++	sum := sha256.Sum256(buf)
++	return binary.BigEndian.Uint64(sum[:8]) & 0x7FFFFFFFFFFFFFFF
++}
++
++// scaleRedis scales the Redis Deployment and waits until it has no pods (0) or
++// answers PING (1).
++func scaleRedis(t *testing.T, kube kubernetes.Interface, namespace string, replicas int32) {
++	t.Helper()
++	ctx := context.Background()
++	deploy, err := kube.AppsV1().Deployments(namespace).Get(ctx, redisDeploymentName, metav1.GetOptions{})
++	require.NoError(t, err)
++	if deploy.Spec.Replicas == nil || *deploy.Spec.Replicas != replicas {
++		deploy.Spec.Replicas = &replicas
++		_, err = kube.AppsV1().Deployments(namespace).Update(ctx, deploy, metav1.UpdateOptions{})
++		require.NoError(t, err)
++	}
++
++	if replicas == 0 {
++		require.Eventually(t, func() bool {
++			list, err := kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: redisPodSelector})
++			return err == nil && len(list.Items) == 0
++		}, 60*time.Second, time.Second, "Redis pods did not terminate")
++		return
++	}
++
++	utils.WaitForDeploymentReady(t, ctx, kube, namespace, redisDeploymentName, replicas, 2*time.Minute)
++	localPort := utils.AllocateLocalPort(t)
++	pf, err := utils.SetupPortForward(namespace, redisDeploymentName, localPort, "6379")
++	require.NoError(t, err)
++	defer pf.Close()
++	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:" + localPort})
++	defer client.Close()
++	require.Eventually(t, func() bool {
++		pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
++		defer cancel()
++		return client.Ping(pingCtx).Err() == nil
++	}, 30*time.Second, time.Second, "Redis did not accept connections")
++}
++
++// logKVCacheOwners logs, for each owner in the Redis block index of model, how
++// many blocks it owns.
++func logKVCacheOwners(t *testing.T, model string) {
++	t.Helper()
++	localPort := utils.AllocateLocalPort(t)
++	pf, err := utils.SetupPortForward(kthenaNamespace, redisDeploymentName, localPort, "6379")
++	if err != nil {
++		t.Logf("diag owners: port-forward: %v", err)
++		return
++	}
++	defer pf.Close()
++	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:" + localPort})
++	defer client.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	owners := map[string]int{}
++	keys := 0
++	iter := client.Scan(ctx, 0, kvCacheOwnershipPrefix+":"+model+"@*", 0).Iterator()
++	for iter.Next(ctx) {
++		keys++
++		fields, err := client.HKeys(ctx, iter.Val()).Result()
++		if err != nil {
++			continue
++		}
++		for _, owner := range fields {
++			owners[owner]++
++		}
++	}
++	t.Logf("diag owners: %d block keys for %s, blocks per owner %v (scan err %v)", keys, model, owners, iter.Err())
++}
++
++func kvCacheRedisErrors(t *testing.T, metricsURL string) float64 {
++	t.Helper()
++	families, err := backendmetrics.ParseMetricsURL(metricsURL)
++	require.NoError(t, err)
++	return utils.GetCounterValue(families, kvCacheRedisErrorsMetric, map[string]string{"stage": "redis"})
++}
++
++// dumpRedisOutageDiagnostics logs what is needed to tell a routing failure from a
++// Redis, sidecar or router startup failure, only when the test failed: pod states,
++// the Redis endpoints, and the router's KVCacheAware, Redis and error log lines.
++func dumpRedisOutageDiagnostics(t *testing.T, kube kubernetes.Interface, namespace string) {
++	if !t.Failed() {
++		return
++	}
++	ctx := context.Background()
++	if pods, err := kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{}); err == nil {
++		for _, p := range pods.Items {
++			t.Logf("diag pod %s phase=%s ready=%v", p.Name, p.Status.Phase, podReady(p))
++		}
++	}
++	if ep, err := kube.CoreV1().Endpoints(namespace).Get(ctx, redisDeploymentName, metav1.GetOptions{}); err == nil {
++		t.Logf("diag redis-server endpoints: %+v", ep.Subsets)
++	}
++	logs := utils.RouterLogsSince(t, kube, namespace, metav1.NewTime(time.Now().Add(-15*time.Minute)))
++	for _, line := range strings.Split(logs, "\n") {
++		if strings.Contains(line, "KVCacheAware") || strings.Contains(line, "Redis") || strings.HasPrefix(line, "E") {
++			t.Logf("diag router: %s", line)
++		}
++	}
++}
++
++func podReady(p corev1.Pod) bool {
++	for _, c := range p.Status.Conditions {
++		if c.Type == corev1.PodReady {
++			return c.Status == corev1.ConditionTrue
++		}
++	}
++	return false
++}
+-- 
+2.54.0 (Apple Git-157)
+

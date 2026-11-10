@@ -1,0 +1,136 @@
+From f80240e57d9f3696e0e97507dad40d72a24f36e9 Mon Sep 17 00:00:00 2001
+From: Shengboj0324 <shengbojmicheal8866@gmail.com>
+Date: Mon, 9 Nov 2026 21:21:29 -0800
+Subject: [PATCH 2/3] fix(router): bound the kvcache-aware Redis lookup on the
+ request path
+
+Score queries Redis on every request under a 5 s context, but the
+client is created without ContextTimeoutEnabled, so go-redis applies
+its own 3 s read timeout and retries instead of the context deadline.
+Against a Redis that accepts connections but does not answer, Score
+took 6.04 s, longer than its own context.
+
+In a kind cluster this shows up when Redis is scaled to zero during
+traffic: requests that reuse a pooled connection to the terminated pod
+wait 3.6 to 4.6 s each before falling back to the other scorers.
+
+Enable ContextTimeoutEnabled so command deadlines come from the
+caller's context, and give the block lookup a 250 ms budget. A healthy
+Redis answers this pipeline in about a millisecond; past the budget the
+request is routed without the cache hint, which is what already
+happens on any Redis error.
+
+TestKVCacheAware_UnresponsiveRedisIsBounded fails without this change.
+
+Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
+---
+ .../scheduler/plugins/kvcache_aware.go        |  7 +++-
+ .../plugins/kvcache_aware_redis_test.go       | 38 +++++++++++++++++++
+ pkg/kthena-router/utils/redis.go              | 11 ++++--
+ 3 files changed, 52 insertions(+), 4 deletions(-)
+
+diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
+index 773da919..f37e78aa 100644
+--- a/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
++++ b/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
+@@ -75,6 +75,11 @@ const (
+ 	// kvCacheFieldFreshDuration matches the runtime mapping key expiry
+ 	kvCacheFieldFreshDuration = 24 * time.Hour
+ 
++	// kvCacheRedisQueryTimeout bounds the block lookup that runs on every request.
++	// A healthy Redis answers in about a millisecond; when it does not answer in
++	// time, scoring is skipped instead of delaying the request.
++	kvCacheRedisQueryTimeout = 250 * time.Millisecond
++
+ 	kvCacheGCInterval = time.Hour
+ 	kvCacheGCScanSize = int64(100)
+ 
+@@ -432,7 +437,7 @@ func (t *KVCacheAware) queryMemoryForBlocks(blockHashes []uint64, modelName stri
+ // Returns a map from block hash to the pod.namespace owner identifiers that have cached it.
+ // ownerStartedAt carries each candidate's container start time, used to drop stale ownership.
+ func (t *KVCacheAware) queryRedisForBlocks(blockHashes []uint64, modelName string, ownerStartedAt map[string]int64) (map[uint64][]string, error) {
+-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	ctx, cancel := context.WithTimeout(context.Background(), kvCacheRedisQueryTimeout)
+ 	defer cancel()
+ 
+ 	blockToPods := make(map[uint64][]string)
+diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
+index b6d27dca..c0dee605 100644
+--- a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
++++ b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
+@@ -32,6 +32,7 @@ import (
+ 	"github.com/volcano-sh/kthena/pkg/kthena-router/metrics"
+ 	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/framework"
+ 	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins/tokenization"
++	"github.com/volcano-sh/kthena/pkg/kthena-router/utils"
+ 	v1 "k8s.io/api/core/v1"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
+@@ -186,3 +187,40 @@ func TestKVCacheAware_RedisUnreachableAtStartup(t *testing.T) {
+ 		t.Fatalf("after Redis came up: score %d, redis errors %v; want 100, 0", score, errs)
+ 	}
+ }
++
++// A Redis that accepts connections but never answers (overloaded, paused, or a
++// dead pooled connection to a terminated pod) must not hold a request for longer
++// than the lookup budget.
++func TestKVCacheAware_UnresponsiveRedisIsBounded(t *testing.T) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen: %v", err)
++	}
++	t.Cleanup(func() { _ = l.Close() })
++	go func() {
++		for {
++			conn, err := l.Accept()
++			if err != nil {
++				return
++			}
++			t.Cleanup(func() { _ = conn.Close() }) // hold the connection open, never reply
++		}
++	}()
++	host, port, _ := net.SplitHostPort(l.Addr().String())
++	t.Setenv("REDIS_HOST", host)
++	t.Setenv("REDIS_PORT", port)
++
++	f := newRedisOutageFixture(t, "kvcache-redis-unresponsive")
++	f.plugin.redisClient, _ = utils.NewRedisClient()
++	t.Cleanup(func() { _ = f.plugin.redisClient.Close() })
++
++	for i := range 2 {
++		score, elapsed, errs := f.score(t)
++		if score != -1 || errs != 1 {
++			t.Fatalf("request %d: score %d, redis errors %v; want unscored, 1", i, score, errs)
++		}
++		if elapsed > 2*kvCacheRedisQueryTimeout {
++			t.Fatalf("request %d took %v, lookup budget %v", i, elapsed, kvCacheRedisQueryTimeout)
++		}
++	}
++}
+diff --git a/pkg/kthena-router/utils/redis.go b/pkg/kthena-router/utils/redis.go
+index b9dffa68..b3a2f3a5 100644
+--- a/pkg/kthena-router/utils/redis.go
++++ b/pkg/kthena-router/utils/redis.go
+@@ -28,11 +28,16 @@ import (
+ // result of a startup PING. The client is returned even when the PING fails:
+ // go-redis dials lazily and redials on every command, so the same client starts
+ // working once Redis becomes reachable.
++//
++// Commands honour the deadline of their context. Without ContextTimeoutEnabled,
++// go-redis applies its own 3 s read timeout instead, so a caller's shorter
++// deadline would not bound a command on an unresponsive connection.
+ func NewRedisClient() (*redis.Client, error) {
+ 	client := redis.NewClient(&redis.Options{
+-		Addr:     LoadEnv("REDIS_HOST", "redis-server") + ":" + LoadEnv("REDIS_PORT", "6379"),
+-		Password: LoadEnv("REDIS_PASSWORD", ""),
+-		DB:       0,
++		Addr:                  LoadEnv("REDIS_HOST", "redis-server") + ":" + LoadEnv("REDIS_PORT", "6379"),
++		Password:              LoadEnv("REDIS_PASSWORD", ""),
++		DB:                    0,
++		ContextTimeoutEnabled: true,
+ 	})
+ 
+ 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+-- 
+2.54.0 (Apple Git-157)
+
