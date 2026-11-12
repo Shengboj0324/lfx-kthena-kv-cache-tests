@@ -14,6 +14,21 @@ git -C "$dir" checkout --quiet --detach "$(cat "$root/UPSTREAM_SHA")"
 trap 'git -C "$dir" checkout --quiet -- . && git -C "$dir" clean -fq -- pkg test' EXIT
 if [ "${1:-}" != "--patched" ]; then "$root/scripts/e2e_router_image.sh"; fi
 for p in "$root"/patches/*.patch; do git -C "$dir" apply "$p"; done
+# Optional, for small CI runners: upstream's Redis fixture requests a full CPU, which
+# with kthena and the system pods exceeds a 2-vCPU node and leaves Redis Pending.
+# Only the scheduling request changes; the checkout is restored on exit.
+if [ -n "${E2E_REDIS_CPU_REQUEST:-}" ]; then
+  f="$dir/test/e2e/router/testdata/redis-standalone.yaml"
+  python3 - "$f" "$E2E_REDIS_CPU_REQUEST" <<'PY'
+import sys
+path, value = sys.argv[1:]
+text = open(path).read()
+old = "requests:\n              cpu: 1000m"
+assert old in text, "Redis fixture CPU request not found"
+open(path, "w").write(text.replace(old, "requests:\n              cpu: " + value))
+PY
+  echo "Redis fixture CPU request set to $E2E_REDIS_CPU_REQUEST"
+fi
 if [ "${1:-}" = "--patched" ]; then "$root/scripts/e2e_router_image.sh"; fi
 
 mode=unpatched

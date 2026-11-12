@@ -46,6 +46,9 @@ jobs:
       - name: Cluster with images built from the pinned upstream commit
         run: ./scripts/fetch_upstream.sh && ./scripts/e2e_cluster.sh
       - name: KV-cache e2e tests against the patched router
+        # Private-repository runners have 2 vCPUs; upstream's Redis fixture requests 1.
+        env:
+          E2E_REDIS_CPU_REQUEST: 100m
         run: ./scripts/e2e.sh --patched
       - name: Collect kind logs
         if: always()

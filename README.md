@@ -25,6 +25,10 @@ Baseline: [`0d98344`](https://github.com/volcano-sh/kthena/commit/0d98344f6469fb
 | router started while Redis was down, then Redis back | **7/50** | 50/50 each |
 | existing `TestSchedulerPluginKVCacheAware` | pass | pass |
 
+A fourth patched run ([log](results/e2e/patched-20261112T013432Z.log)), with the Redis fixture's CPU request lowered to 100m as in CI, also passed every check.
+
+**CI.** The e2e job runs on private-repository runners with 2 vCPUs. There, upstream's Redis fixture, which requests 1 CPU, cannot be scheduled next to kthena and the system pods: the first CI run timed out waiting for it, in upstream's own `TestSchedulerPluginKVCacheAware` as well. CI therefore sets `E2E_REDIS_CPU_REQUEST=100m`. Only the scheduling request changes.
+
 **What the checks require.** Each cache-hit check waits until all 50 requests appear in the router's access log, then requires at least 45 to have selected the warmed pod. That is the 0.9 share of the existing KV-cache test, applied to all 50 requests rather than to however many were logged.
 
 **Earlier runs.** Before these logged runs, on 2026-11-09, one full unpatched run and two partial ones gave the same picture: maximum outage latency 4.58–4.67 s and startup recovery 32/50. Recovery after an outage, though, failed once (10/50) and passed twice. Their logs were not kept, so only the runs above are evidence.
