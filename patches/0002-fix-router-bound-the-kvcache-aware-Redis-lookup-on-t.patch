@@ -1,4 +1,4 @@
-From f80240e57d9f3696e0e97507dad40d72a24f36e9 Mon Sep 17 00:00:00 2001
+From 87af6db085a14b422e0b683e7f2bbe6ae626c0c1 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 2/3] fix(router): bound the kvcache-aware Redis lookup on the
@@ -20,14 +20,16 @@ Redis answers this pipeline in about a millisecond; past the budget the
 request is routed without the cache hint, which is what already
 happens on any Redis error.
 
-TestKVCacheAware_UnresponsiveRedisIsBounded fails without this change.
+TestKVCacheAware_UnresponsiveRedisIsBounded fails without this change;
+TestKVCacheAware_UnresponsiveRedisIsBoundedUnderConcurrency checks that
+64 simultaneous requests each stay within the budget.
 
 Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
 ---
- .../scheduler/plugins/kvcache_aware.go        |  7 +++-
- .../plugins/kvcache_aware_redis_test.go       | 38 +++++++++++++++++++
- pkg/kthena-router/utils/redis.go              | 11 ++++--
- 3 files changed, 52 insertions(+), 4 deletions(-)
+ .../scheduler/plugins/kvcache_aware.go        |  7 +-
+ .../plugins/kvcache_aware_redis_test.go       | 98 +++++++++++++++++++
+ pkg/kthena-router/utils/redis.go              | 11 ++-
+ 3 files changed, 112 insertions(+), 4 deletions(-)
 
 diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
 index 773da919..f37e78aa 100644
@@ -55,10 +57,20 @@ index 773da919..f37e78aa 100644
  
  	blockToPods := make(map[uint64][]string)
 diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
-index b6d27dca..c0dee605 100644
+index b6d27dca..b32f95fb 100644
 --- a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
 +++ b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
-@@ -32,6 +32,7 @@ import (
+@@ -21,7 +21,9 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"slices"
+ 	"strconv"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+@@ -32,6 +34,7 @@ import (
  	"github.com/volcano-sh/kthena/pkg/kthena-router/metrics"
  	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/framework"
  	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins/tokenization"
@@ -66,7 +78,7 @@ index b6d27dca..c0dee605 100644
  	v1 "k8s.io/api/core/v1"
  	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
  	"k8s.io/apimachinery/pkg/runtime"
-@@ -186,3 +187,40 @@ func TestKVCacheAware_RedisUnreachableAtStartup(t *testing.T) {
+@@ -186,3 +189,98 @@ func TestKVCacheAware_RedisUnreachableAtStartup(t *testing.T) {
  		t.Fatalf("after Redis came up: score %d, redis errors %v; want 100, 0", score, errs)
  	}
  }
@@ -105,6 +117,64 @@ index b6d27dca..c0dee605 100644
 +		if elapsed > 2*kvCacheRedisQueryTimeout {
 +			t.Fatalf("request %d took %v, lookup budget %v", i, elapsed, kvCacheRedisQueryTimeout)
 +		}
++	}
++}
++
++// The budget must hold per request when many requests hit an unresponsive Redis
++// at once: waiting for a pooled connection counts against the same deadline.
++func TestKVCacheAware_UnresponsiveRedisIsBoundedUnderConcurrency(t *testing.T) {
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen: %v", err)
++	}
++	t.Cleanup(func() { _ = l.Close() })
++	go func() {
++		for {
++			conn, err := l.Accept()
++			if err != nil {
++				return
++			}
++			t.Cleanup(func() { _ = conn.Close() })
++		}
++	}()
++	host, port, _ := net.SplitHostPort(l.Addr().String())
++	t.Setenv("REDIS_HOST", host)
++	t.Setenv("REDIS_PORT", port)
++
++	const n = 64
++	f := newRedisOutageFixture(t, "kvcache-redis-concurrent")
++	f.plugin.redisClient, _ = utils.NewRedisClient()
++	t.Cleanup(func() { _ = f.plugin.redisClient.Close() })
++	before := counterValue(t, &metrics.DefaultMetrics.KVCacheErrorsTotal, f.model, metrics.StageRedis)
++
++	elapsed := make([]time.Duration, n)
++	scored := make([]bool, n)
++	var wg sync.WaitGroup
++	for i := range n {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			ctx := &framework.Context{
++				UpstreamModel:   f.model,
++				Prompt:          &common.ChatMessage{Text: "hello"},
++				MetricsRecorder: metrics.NewRequestMetricsRecorder(metrics.DefaultMetrics, f.model, "/v1/completions"),
++			}
++			start := time.Now()
++			_, scored[i] = f.plugin.Score(ctx, []*datastore.PodInfo{f.pod})[f.pod]
++			elapsed[i] = time.Since(start)
++		}()
++	}
++	wg.Wait()
++	slowest := slices.Max(elapsed)
++	t.Logf("%d concurrent requests against an unresponsive Redis: slowest %v", n, slowest)
++	if slowest > 2*kvCacheRedisQueryTimeout {
++		t.Errorf("slowest of %d concurrent requests took %v, lookup budget %v", n, slowest, kvCacheRedisQueryTimeout)
++	}
++	if slices.Contains(scored, true) {
++		t.Error("a request was scored although Redis never answered")
++	}
++	if got := counterValue(t, &metrics.DefaultMetrics.KVCacheErrorsTotal, f.model, metrics.StageRedis) - before; got != n {
++		t.Errorf("redis errors counted %v, want %d", got, n)
 +	}
 +}
 diff --git a/pkg/kthena-router/utils/redis.go b/pkg/kthena-router/utils/redis.go

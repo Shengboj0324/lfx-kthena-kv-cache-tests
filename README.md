@@ -13,21 +13,23 @@ Baseline: [`0d98344`](https://github.com/volcano-sh/kthena/commit/0d98344f6469fb
 
 ### End to end (kind, three `llm-d-inference-sim` replicas with the Runtime sidecar)
 
-`TestSchedulerPluginKVCacheAwareRedisUnavailable` was run against the router built from `0d98344` (unpatched) and from `0d98344` with patches 0001–0002 (patched):
+`TestSchedulerPluginKVCacheAwareRedisUnavailable` was run against the router built from `0d98344` (unpatched) and from `0d98344` with patches 0001–0002 (patched). Every run's full test output is in [`results/e2e/`](results/e2e/), and CI runs the same test against the patched router.
 
-| Check | Unpatched | Patched, 3 runs |
+| Check | Unpatched ([log](results/e2e/unpatched-20261112T005917Z.log)) | Patched, 3 runs ([1](results/e2e/patched-20261112T010315Z.log), [2](results/e2e/patched-20261112T010609Z.log), [3](results/e2e/patched-20261112T010835Z.log)) |
 |---|---|---|
 | cache hits prefer the warmed pod (before any outage) | 50/50 | 50/50, 50/50, 50/50 |
 | Redis scaled to 0: requests answered | 20/20 | 20/20 each |
-| … latency, median / max | 0.37 s / **4.67 s** | 0.56 s / 0.62 s |
+| … latency, median / max | 0.40 s / **4.57 s** | 0.56 s / 0.62 s (each run) |
 | … counted as `stage="redis"` errors | yes | yes |
-| Redis back (empty): new prompt on another pod | **10/50** | 50/50 each |
-| router started while Redis was down, then Redis back | **32/50** | 50/50 each |
+| Redis back (empty): new prompt on another pod | 50/50 | 50/50 each |
+| router started while Redis was down, then Redis back | **7/50** | 50/50 each |
 | existing `TestSchedulerPluginKVCacheAware` | pass | pass |
 
-The pass threshold is 45/50 (0.9), the same as the existing KV-cache test. Two more unpatched runs of the outage subtest alone recovered 50/50 but again hit 4.58 s maximum latency. So recovery after an outage failed in one unpatched run out of three, while the startup case and the latency check failed every time.
+**What the checks require.** Each cache-hit check waits until all 50 requests appear in the router's access log, then requires at least 45 to have selected the warmed pod. That is the 0.9 share of the existing KV-cache test, applied to all 50 requests rather than to however many were logged.
 
-The patched router is slower in the *typical* outage request: every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from 4.6 s to 0.6 s.
+**Earlier runs.** Before these logged runs, on 2026-11-09, one full unpatched run and two partial ones gave the same picture: maximum outage latency 4.58–4.67 s and startup recovery 32/50. Recovery after an outage, though, failed once (10/50) and passed twice. Their logs were not kept, so only the runs above are evidence.
+
+**The trade-off in patch 0002.** The patched router is slower in the *typical* outage request, because every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from about 4.6 s to 0.6 s.
 
 ### Unit (miniredis and a silent TCP listener)
 
@@ -36,6 +38,7 @@ The patched router is slower in the *typical* outage request: every lookup now w
 | `TestKVCacheAware_RedisUnreachableAtStartup` | **fail**: plugin dropped its Redis client | pass |
 | `TestKVCacheAware_RedisOutageDuringTraffic` | pass | pass |
 | `TestKVCacheAware_UnresponsiveRedisIsBounded` | **6.04 s** per request (same probe on the unpatched client; the test itself needs 0001's `NewRedisClient`) | pass: 0.25 s |
+| `TestKVCacheAware_UnresponsiveRedisIsBoundedUnderConcurrency` | — | pass: 64 simultaneous requests, slowest 0.26 s, all counted as errors |
 | `TestNewRedisClientReconnectsAfterFailedStartupPing` | (new function) | pass |
 | all of `pkg/kthena-router/...`, `cmd/kthena-router/...` | — | pass on Linux; on macOS two upstream subscriber tests fail with or without the patches, because they dial `127.0.0.2` |
 | `golangci-lint` v1.64.8 (upstream config) | — | 0 issues |
@@ -90,6 +93,8 @@ Run them against the router rebuilt with the patches:
 ./scripts/e2e.sh --patched
 ```
 
+Each run's output, with local paths removed, is written to `results/e2e/<mode>-<UTC time>.log`.
+
 `scripts/e2e_cluster.sh` does the same as upstream's `TEST_CATEGORY=router test/e2e/setup.sh`, but builds images directly. `make docker-build-*` first runs `make generate`, which needs `sponge`, available only through apt or yum.
 
 ## Open questions for maintainers
@@ -107,7 +112,7 @@ Run them against the router rebuilt with the patches:
 ## Limitations
 
 - **Routing decisions only.** The simulator in echo mode does no prefill, so these tests show which pod is chosen, not whether its cache saves work. That needs vLLM on a GPU.
-- **Small samples.** There were three patched e2e runs, and one full plus two partial unpatched runs. The unpatched recovery failure (10/50) happened once, and its router logs were not captured.
+- **Small samples.** There are three patched and one unpatched logged e2e runs, all on one laptop's kind cluster. CI adds a patched run per push. The 250 ms budget is tested with 64 concurrent requests in a unit test, not under production traffic.
 - **One Redis topology.** Only one Redis Deployment without persistence was tested; Sentinel and Cluster were not.
 - **Not proposed upstream.** Nothing has been posted to volcano-sh/kthena yet.
 

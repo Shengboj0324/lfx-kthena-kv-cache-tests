@@ -1,4 +1,4 @@
-From e26a43ddbcd8238c1b11874374976a0c69df4444 Mon Sep 17 00:00:00 2001
+From e80738bddea61ecf5fce6085e119158d32086c19 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 3/3] test(e2e): cover kvcache-aware routing while Redis is
@@ -8,6 +8,9 @@ Nothing in test/e2e/router takes Redis away: ensureRedis always makes
 it ready before the router starts. Add
 TestSchedulerPluginKVCacheAwareRedisUnavailable with two subtests on the
 existing three-replica KV-cache fixture:
+
+Each cache-hit check waits until every one of the 50 requests is in
+the router access log and requires at least 45 to select the warmed pod.
 
 - outage during traffic: cache hits prefer the warmed pod; with Redis
   scaled to zero every request still succeeds within 2 s and is counted
@@ -31,16 +34,16 @@ lines.
 
 Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
 ---
- test/e2e/router/plugins_redis_test.go | 321 ++++++++++++++++++++++++++
- 1 file changed, 321 insertions(+)
+ test/e2e/router/plugins_redis_test.go | 327 ++++++++++++++++++++++++++
+ 1 file changed, 327 insertions(+)
  create mode 100644 test/e2e/router/plugins_redis_test.go
 
 diff --git a/test/e2e/router/plugins_redis_test.go b/test/e2e/router/plugins_redis_test.go
 new file mode 100644
-index 00000000..8bdd77b9
+index 00000000..32552bab
 --- /dev/null
 +++ b/test/e2e/router/plugins_redis_test.go
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,327 @@
 +/*
 +Copyright The Volcano Authors.
 +
@@ -87,7 +90,7 @@ index 00000000..8bdd77b9
 +	redisPodSelector         = "app.kubernetes.io/name=redis"
 +	redisOutageRequestCount  = 20
 +	redisHitRequestCount     = 50
-+	redisHitShareMin         = 0.9
++	redisHitMin              = 45 // of redisHitRequestCount; the share the existing KV-cache test requires (0.9)
 +	redisOutageLatencyBudget = 2 * time.Second
 +	kvCacheRedisErrorsMetric = "kthena_router_kvcache_aware_errors_total"
 +	// The mock engine holds 8 KV blocks of 8 tokens and rejects longer requests
@@ -161,26 +164,32 @@ index 00000000..8bdd77b9
 +	})
 +}
 +
-+// requireCacheHits warms a prompt starting with base on warmed and requires at
-+// least redisHitShareMin of redisHitRequestCount routed requests for it to select
-+// warmed.
++// requireCacheHits warms a prompt starting with base on warmed, sends it
++// redisHitRequestCount times through the router, waits until every one of those
++// requests appears in the router's access log, and requires at least
++// redisHitMin of them to have selected warmed.
 +func requireCacheHits(t *testing.T, chatURL, model, base string, warmed corev1.Pod, pods []corev1.Pod) {
 +	t.Helper()
 +	prompt := warmUntilIndexed(t, warmed, model, base)
 +	since := metav1.NewTime(time.Now())
 +	utils.SendRouterChatRequests(t, chatURL, model, prompt, redisHitRequestCount)
-+	time.Sleep(2 * time.Second) // access logs are flushed asynchronously
-+	hits := utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, warmed.Name, since)
-+	routed := utils.CountSelectedPodsInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, since, pods)
-+	t.Logf("%q: %s selected %d/%d", prompt, warmed.Name, hits, routed)
-+	if routed > 0 && float64(hits)/float64(routed) < redisHitShareMin {
++	// Access logs are written asynchronously: wait for all of them rather than
++	// judging the share over however many happen to be visible.
++	var hits, routed int
++	require.Eventually(t, func() bool {
++		routed = utils.CountSelectedPodsInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, since, pods)
++		return routed >= redisHitRequestCount
++	}, 30*time.Second, time.Second, "only %d of %d requests appeared in the router access log", routed, redisHitRequestCount)
++	hits = utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, warmed.Name, since)
++	t.Logf("%q: %s selected %d/%d (of %d logged)", prompt, warmed.Name, hits, redisHitRequestCount, routed)
++	if hits < redisHitMin {
 +		for _, p := range pods {
 +			t.Logf("diag %s selected %d", p.Name, utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, p.Name, since))
 +		}
 +		logKVCacheOwners(t, model)
 +	}
-+	require.GreaterOrEqual(t, routed, redisHitRequestCount/2, "expected access logs for the cache-hit requests")
-+	require.GreaterOrEqual(t, float64(hits)/float64(routed), redisHitShareMin, "cache-hit requests did not prefer the warmed pod")
++	require.Equal(t, redisHitRequestCount, routed, "access log holds requests other than this check's")
++	require.GreaterOrEqual(t, hits, redisHitMin, "cache-hit requests did not prefer the warmed pod")
 +}
 +
 +// warmUntilIndexed sends fresh prompts directly to pod until the Redis index lists

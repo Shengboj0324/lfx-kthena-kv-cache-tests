@@ -8,6 +8,7 @@
 | `TestKVCacheAware_RedisUnreachableAtStartup` | `…/scheduler/plugins` | same | `NewKVCacheAware` keeps a client; requests are unscored, fast and counted while Redis is absent, then score 100 |
 | `TestKVCacheAware_RedisOutageDuringTraffic` | same | miniredis closed and restarted | score 100 → unscored, counted, under 1 s → score 100 |
 | `TestKVCacheAware_UnresponsiveRedisIsBounded` | same | a listener that accepts connections and never replies | each request is unscored, counted and within $2 \times$ the 250 ms budget |
+| `TestKVCacheAware_UnresponsiveRedisIsBoundedUnderConcurrency` | same | same | 64 simultaneous requests: each within $2 \times$ the budget, none scored, 64 errors counted. Waiting for a pooled connection counts against the same deadline. |
 | `TestSchedulerPluginKVCacheAwareRedisUnavailable` | `test/e2e/router`, kind | real Redis Deployment scaled 1 → 0 → 1 | the routing behaviour below |
 
 Each unit test uses an `httptest` tokenizer that returns one token, and a one-token block. The prompt therefore maps to exactly one Redis key, and a score is either 100 or absent.
@@ -24,7 +25,7 @@ sequenceDiagram
   participant P as pods[0..2]
   Note over T,P: subtest A: outage during traffic
   T->>P: warm prompt A on pods[0], wait until indexed
-  T->>R: 50 × prompt A → ≥ 90 % pods[0]
+  T->>R: 50 × prompt A → all 50 logged, ≥ 45 pods[0]
   T->>S: scale to 0, wait until no pods
   T->>R: 20 requests → all 200, max latency < 2 s, redis errors +20
   T->>S: scale to 1, wait for PING (index is empty)
@@ -46,11 +47,11 @@ The cleanup that restores Redis is registered before the outage begins, so Redis
 
 | Quantity | Threshold | Why |
 |---|---|---|
-| hit share | ≥ 0.9 of routed requests | the existing `TestSchedulerPluginKVCacheAware` uses the same value |
+| hit share | all 50 requests in the access log (waited for, up to 30 s), and ≥ 45 of them on the warmed pod | the existing `TestSchedulerPluginKVCacheAware` requires the same 0.9 share; requiring every request to be logged means the share cannot be computed over a partial log |
 | outage latency | max < 2 s over 20 requests | the unpatched router reaches 3.6–4.6 s; a refused connection takes milliseconds |
 | outage errors | counter increase ≥ 20 | one `stage="redis"` error per request |
 
-**The hit-share threshold is not a probability bound.** Without cache scoring the pods tie, and ties are not broken uniformly: `TopNPodInfos` sorts a map without a stable order. In the unpatched startup case, one pod got 35 of 50 requests (70 %). The threshold separates every observed case: 35/50 without scoring, 50/50 with it. It does not rule out a tie-break that happens to favour the warmed pod. Because the three checks warm three different pods, one biased tie-break is unlikely to pass all three.
+**The hit-share threshold is not a probability bound.** Without cache scoring the pods tie, and ties are not broken uniformly: `TopNPodInfos` sorts a map without a stable order. In unpatched startup runs, the warmed pod got 7, 32 and 35 of 50 requests. The threshold separates every observed case: at most 35/50 without scoring, 50/50 with it. It does not rule out a tie-break that happens to favour the warmed pod. Because the three checks warm three different pods, one biased tie-break is unlikely to pass all three.
 
 ## 2. Pitfall found while writing the test
 
@@ -81,5 +82,5 @@ The same blind spot applies to `waitForKVCacheOwnership` in upstream tests. It i
 **What they do not prove:**
 - That an engine really reuses its cache on the selected pod. The simulator's echo mode does no prefill; that needs vLLM on a GPU.
 - Behaviour with Redis Sentinel or Cluster, or with a Redis that has persistence.
-- Latency under real load. The 2 s budget is a regression guard, not a performance target.
+- Latency under real load. The unit test covers 64 concurrent requests against one silent listener; the e2e test sends requests one at a time. The 2 s e2e bound is a regression guard, not a performance target, and neither test shows that every production request finishes its Redis lookup within 250 ms.
 - The sidecar's own retry behaviour, which is [volcano-sh/kthena#1620](https://github.com/volcano-sh/kthena/pull/1620)'s area.
