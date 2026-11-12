@@ -1,4 +1,4 @@
-From e80738bddea61ecf5fce6085e119158d32086c19 Mon Sep 17 00:00:00 2001
+From 33bdcb41ff0af1a20aa106893dda08615589f505 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 3/3] test(e2e): cover kvcache-aware routing while Redis is
@@ -9,7 +9,10 @@ it ready before the router starts. Add
 TestSchedulerPluginKVCacheAwareRedisUnavailable with two subtests on the
 existing three-replica KV-cache fixture:
 
-Each cache-hit check waits until every one of the 50 requests is in
+After Redis returns, the test waits until a probe request passes through
+the router without a new Redis error (the lookup path has recovered) and
+logs how long that took. Each cache-hit check then waits until every one
+of the 50 requests is in
 the router access log and requires at least 45 to select the warmed pod.
 
 - outage during traffic: cache hits prefer the warmed pod; with Redis
@@ -34,16 +37,16 @@ lines.
 
 Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
 ---
- test/e2e/router/plugins_redis_test.go | 327 ++++++++++++++++++++++++++
- 1 file changed, 327 insertions(+)
+ test/e2e/router/plugins_redis_test.go | 357 ++++++++++++++++++++++++++
+ 1 file changed, 357 insertions(+)
  create mode 100644 test/e2e/router/plugins_redis_test.go
 
 diff --git a/test/e2e/router/plugins_redis_test.go b/test/e2e/router/plugins_redis_test.go
 new file mode 100644
-index 00000000..32552bab
+index 00000000..fadd7cf9
 --- /dev/null
 +++ b/test/e2e/router/plugins_redis_test.go
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,357 @@
 +/*
 +Copyright The Volcano Authors.
 +
@@ -145,13 +148,14 @@ index 00000000..32552bab
 +		}, 30*time.Second, time.Second, "kvcache-aware Redis errors were not counted")
 +
 +		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 1)
++		waitForRouterRedisLookups(t, chatURL, metricsURL, model)
 +		requireCacheHits(t, chatURL, model, "redis outage recovery", pods[1], pods)
 +	})
 +
 +	t.Run("router starts while Redis is down", func(t *testing.T) {
 +		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 0)
 +		restarted := time.Now()
-+		chatURL, _, restore := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
++		chatURL, metricsURL, restore := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
 +		t.Cleanup(restore)
 +		// The plugin is constructed, and its startup PING has failed, before this line is logged.
 +		router := utils.GetRouterPod(t, testCtx.KubeClient, kthenaNamespace)
@@ -160,6 +164,7 @@ index 00000000..32552bab
 +		utils.SendRouterChatRequests(t, chatURL, model, utils.RandomString(6)+" redis startup probe "+redisPromptFiller, 5)
 +
 +		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 1)
++		waitForRouterRedisLookups(t, chatURL, metricsURL, model)
 +		requireCacheHits(t, chatURL, model, "redis startup recovery", pods[2], pods)
 +	})
 +}
@@ -171,7 +176,10 @@ index 00000000..32552bab
 +func requireCacheHits(t *testing.T, chatURL, model, base string, warmed corev1.Pod, pods []corev1.Pod) {
 +	t.Helper()
 +	prompt := warmUntilIndexed(t, warmed, model, base)
-+	since := metav1.NewTime(time.Now())
++	// Pod logs are filtered by whole seconds, so start the window on the next full
++	// second and wait for it: no earlier router request (e.g. a probe) can be counted.
++	since := metav1.NewTime(time.Now().Truncate(time.Second).Add(time.Second))
++	time.Sleep(time.Until(since.Time))
 +	utils.SendRouterChatRequests(t, chatURL, model, prompt, redisHitRequestCount)
 +	// Access logs are written asynchronously: wait for all of them rather than
 +	// judging the share over however many happen to be visible.
@@ -183,6 +191,11 @@ index 00000000..32552bab
 +	hits = utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, warmed.Name, since)
 +	t.Logf("%q: %s selected %d/%d (of %d logged)", prompt, warmed.Name, hits, redisHitRequestCount, routed)
 +	if hits < redisHitMin {
++		for _, line := range strings.Split(utils.RouterLogsSince(t, testCtx.KubeClient, kthenaNamespace, since), "\n") {
++			if strings.Contains(line, "KVCacheAware") {
++				t.Logf("diag router: %s", line)
++			}
++		}
 +		for _, p := range pods {
 +			t.Logf("diag %s selected %d", p.Name, utils.CountSelectedPodInRouterLogs(t, testCtx.KubeClient, kthenaNamespace, p.Name, since))
 +		}
@@ -190,6 +203,26 @@ index 00000000..32552bab
 +	}
 +	require.Equal(t, redisHitRequestCount, routed, "access log holds requests other than this check's")
 +	require.GreaterOrEqual(t, hits, redisHitMin, "cache-hit requests did not prefer the warmed pod")
++}
++
++// waitForRouterRedisLookups waits until a request through the router completes
++// without a new stage="redis" error, i.e. the router's Redis lookups work again,
++// and logs how long that took. A router that never recovers (the unpatched
++// startup case keeps a nil client) fails here. Waiting separates "the lookup
++// path recovers" from "routing follows the index": a request whose lookup fails
++// is routed without the cache hint, its pod then reports the prompt's blocks
++// too, and the tie that follows spreads later requests.
++func waitForRouterRedisLookups(t *testing.T, chatURL, metricsURL, model string) {
++	t.Helper()
++	start := time.Now()
++	probes := 0
++	require.Eventually(t, func() bool {
++		before := kvCacheRedisErrors(t, metricsURL)
++		probes++
++		utils.SendRouterChatRequests(t, chatURL, model, utils.RandomString(6)+" redis lookup probe "+redisPromptFiller, 1)
++		return kvCacheRedisErrors(t, metricsURL) == before
++	}, 60*time.Second, 2*time.Second, "the router's Redis lookups still fail 60 s after Redis is back")
++	t.Logf("router Redis lookups recovered %v after Redis was ready (%d probe requests)", time.Since(start).Round(100*time.Millisecond), probes)
 +}
 +
 +// warmUntilIndexed sends fresh prompts directly to pod until the Redis index lists

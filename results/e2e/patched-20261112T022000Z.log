@@ -1,0 +1,88 @@
+Installing kthena: helm install kthena ./.upstream/kthena/charts/kthena --namespace dev --create-namespace --set workload.enabled=true --set networking.enabled=true --set networking.kthenaRouter.gatewayAPI.enabled=false --set networking.kthenaRouter.gatewayAPI.inferenceExtension=false --set networking.kthenaRouter.image.tag=latest --set networking.webhook.image.tag=latest --set workload.controllerManager.image.tag=latest --set workload.controllerManager.downloaderImage.tag=latest --set workload.controllerManager.runtimeImage.tag=latest
+I1111 18:20:03.953477   51368 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1111 18:20:03.953490   51368 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1111 18:20:03.967408   51368 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1111 18:20:03.967419   51368 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1111 18:20:04.072195   51368 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1111 18:20:04.072205   51368 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1111 18:20:04.077270   51368 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1111 18:20:04.082764   51368 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1111 18:20:04.091369   51368 warnings.go:110] "Warning: unrecognized format \"int32\""
+NAME: kthena
+LAST DEPLOYED: Wed Nov 11 18:20:04 2026
+NAMESPACE: dev
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+Waiting for deployment kthena-controller-manager to be ready...
+Waiting for deployment "kthena-controller-manager" rollout to finish: 0 of 1 updated replicas are available...
+deployment "kthena-controller-manager" successfully rolled out
+Waiting for deployment kthena-router to be ready...
+deployment "kthena-router" successfully rolled out
+Setting up port-forward to router service...
+Creating test namespace: kthena-e2e-router-xosg6
+Setting up common components in namespace: kthena-e2e-router-xosg6
+Deploying LLM Mock DS1.5B Deployment...
+Deploying LLM Mock DS7B Deployment...
+Deploying SGLang Mock Deployment...
+Waiting for deployments to be ready...
+Waiting for kthena-router validating webhook to accept requests...
+Router validating webhook is ready
+Deploying ModelServer DS1.5B...
+Deploying ModelServer DS7B...
+Deploying ModelServer SGLang...
+Common components deployed successfully
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable
+    plugins_redis_test.go:65: Redis is ready
+    plugins_redis_test.go:69: Waiting for kthena-router validating webhook to accept requests
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable/outage_during_traffic
+    plugins_redis_test.go:79: warmed "gt26vo-0 redis outage baseline kv routing check across outage" (16 tokens) on router-plugin-kvcache-mock-778bbbf89c-dxlmn after 1 attempt(s)
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:79: Found 1 ready router pods
+    plugins_redis_test.go:79: "gt26vo-0 redis outage baseline kv routing check across outage": router-plugin-kvcache-mock-778bbbf89c-dxlmn selected 50/50 (of 50 logged)
+    plugins_redis_test.go:93: Redis outage: 20 requests answered; latency min 374.9925ms, median 561.330417ms, max 621.52925ms; all: [374.9925ms 394.225041ms 416.67575ms 430.5725ms 437.194125ms 445.86575ms 471.099625ms 518.730166ms 553.692375ms 557.770625ms 561.330417ms 563.72675ms 574.382ms 586.631125ms 597.505292ms 604.279083ms 619.638958ms 620.809375ms 620.968625ms 621.52925ms]
+    plugins_redis_test.go:102: router Redis lookups recovered 100ms after Redis was ready (1 probe requests)
+    plugins_redis_test.go:103: warmed "n0943l-0 redis outage recovery kv routing check across outage" (16 tokens) on router-plugin-kvcache-mock-778bbbf89c-nnp62 after 1 attempt(s)
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:103: Found 1 ready router pods
+    plugins_redis_test.go:103: "n0943l-0 redis outage recovery kv routing check across outage": router-plugin-kvcache-mock-778bbbf89c-nnp62 selected 50/50 (of 50 logged)
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable/router_starts_while_Redis_is_down
+    plugins_redis_test.go:109: Waiting for kthena-router validating webhook to accept requests
+    plugins_redis_test.go:112: Found 1 ready router pods
+    plugins_redis_test.go:113: KVCacheAware: config indexMode=redis
+    plugins_redis_test.go:118: router Redis lookups recovered 100ms after Redis was ready (1 probe requests)
+    plugins_redis_test.go:119: warmed "kt8m10-0 redis startup recovery kv routing check across outage" (16 tokens) on router-plugin-kvcache-mock-778bbbf89c-w8klw after 1 attempt(s)
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:139: Found 1 ready router pods
+    plugins_redis_test.go:119: Found 1 ready router pods
+    plugins_redis_test.go:119: "kt8m10-0 redis startup recovery kv routing check across outage": router-plugin-kvcache-mock-778bbbf89c-w8klw selected 50/50 (of 50 logged)
+--- PASS: TestSchedulerPluginKVCacheAwareRedisUnavailable (45.98s)
+    --- PASS: TestSchedulerPluginKVCacheAwareRedisUnavailable/outage_during_traffic (22.45s)
+    --- PASS: TestSchedulerPluginKVCacheAwareRedisUnavailable/router_starts_while_Redis_is_down (16.99s)
+=== RUN   TestSchedulerPluginKVCacheAware
+    plugins_test.go:36: Redis is ready
+    plugins_test.go:42: Waiting for kthena-router validating webhook to accept requests
+    plugins_test.go:54: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:56: kvcache-aware hit: warmed pod router-plugin-kvcache-mock-778bbbf89c-9c8q9 selected 200/200 (of 200 log lines)
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:77: kvcache-aware miss: dominant pod selected 118/200 (of 200 log lines)
+--- PASS: TestSchedulerPluginKVCacheAware (28.90s)
+PASS
+Cleaning up common components in namespace: kthena-e2e-router-xosg6
+Common components cleanup completed
+Deleting test namespace: kthena-e2e-router-xosg6
+Uninstalling kthena from namespace dev
+Stopping port-forward process...
+Stopping metrics port-forward process...
+release "kthena" uninstalled
+ok  	github.com/volcano-sh/kthena/test/e2e/router	107.899s
