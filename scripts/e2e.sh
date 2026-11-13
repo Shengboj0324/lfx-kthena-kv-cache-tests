@@ -7,7 +7,8 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/.upstream/kthena"
-export GOTOOLCHAIN=auto KUBECONFIG=/tmp/kubeconfig-e2e PATH="$root/.upstream/bin:$PATH"
+source "$root/scripts/e2e_env.sh"
+export GOTOOLCHAIN=auto PATH="$root/.upstream/bin:$PATH"
 
 git -C "$dir" diff --quiet || { echo "upstream checkout has local changes" >&2; exit 1; }
 git -C "$dir" checkout --quiet --detach "$(cat "$root/UPSTREAM_SHA")"

@@ -27,7 +27,7 @@ sequenceDiagram
   T->>P: warm prompt A on pods[0], wait until indexed
   T->>R: 50 × prompt A → all 50 logged, ≥ 45 pods[0]
   T->>S: scale to 0, wait until no pods
-  T->>R: 20 requests → all 200, max latency < 2 s, redis errors +20
+  T->>R: 20 requests → all 200 on the first attempt, max latency < 2 s, redis errors +20
   T->>S: scale to 1, wait for PING (index is empty)
   T->>R: probe until a request causes no new Redis error (≤ 60 s)
   T->>P: warm prompt B on pods[1], wait until indexed
@@ -50,10 +50,11 @@ The cleanup that restores Redis is registered before the outage begins, so Redis
 | Quantity | Threshold | Why |
 |---|---|---|
 | hit share | all 50 requests in the access log (waited for, up to 30 s), and ≥ 45 of them on the warmed pod | the existing `TestSchedulerPluginKVCacheAware` requires the same 0.9 share; requiring every request to be logged means the share cannot be computed over a partial log |
+| outage attempts | every request answered on its first HTTP attempt | the shared request helper retries a failed request after 1 s, so status 200 and a total under 2 s would also pass a request whose first attempt failed |
 | outage latency | max < 2 s over 20 requests | the unpatched router reaches 3.6–4.6 s; a refused connection takes milliseconds |
 | outage errors | counter increase ≥ 20 | one `stage="redis"` error per request |
 
-**Why recovery is checked before routing.** A request whose Redis lookup fails is routed without the cache hint. Its pod then reports the prompt's blocks too, and the resulting tie spreads later requests. So one failed lookup right after Redis returns can pull a hit check below 45/50, even though the router has recovered. This happened once in CI on a 2-vCPU runner: 43/50, with two pods owning the prompt. The test therefore checks the two properties separately. First, the lookup path recovers: a probe request passes without a new `stage="redis"` error within 60 s, and the time is logged; the unpatched router fails here at startup. Second, routing follows the index: 45/50. The hit window starts on the next whole second after the probe, because pod logs are filtered by whole seconds and could otherwise count the probe's log line.
+**Why recovery is checked before routing.** A request whose Redis lookup fails is routed without the cache hint. Its pod then reports the prompt's blocks too, and the resulting tie spreads later requests. So one failed lookup right after Redis returns can pull a hit check below 45/50, even though the router has recovered. This happened once in CI on a 2-vCPU runner: 43/50, with two pods owning the prompt. The test therefore checks the two properties separately. First, the lookup path recovers: a probe request passes without a new `stage="redis"` error within 60 s, and the time is logged; the unpatched router fails here at startup. The logged time is an observation, not a bound: requests before the probe succeeds may still miss the index. Second, routing follows the index: 45/50. The hit window starts on the next whole second after the probe, because pod logs are filtered by whole seconds and could otherwise count the probe's log line.
 
 **The hit-share threshold is not a probability bound.** Without cache scoring the pods tie, and ties are not broken uniformly: `TopNPodInfos` sorts a map without a stable order. In unpatched startup runs, the warmed pod got 7, 32 and 35 of 50 requests. The threshold separates every observed case: at most 35/50 without scoring, 50/50 with it. It does not rule out a tie-break that happens to favour the warmed pod. Because the three checks warm three different pods, one biased tie-break is unlikely to pass all three.
 

@@ -1,0 +1,176 @@
+Installing kthena: helm install kthena ./.upstream/kthena/charts/kthena --namespace dev --create-namespace --set workload.enabled=true --set networking.enabled=true --set networking.kthenaRouter.gatewayAPI.enabled=false --set networking.kthenaRouter.gatewayAPI.inferenceExtension=false --set networking.kthenaRouter.image.tag=latest --set networking.webhook.image.tag=latest --set workload.controllerManager.image.tag=latest --set workload.controllerManager.downloaderImage.tag=latest --set workload.controllerManager.runtimeImage.tag=latest
+I1113 15:26:12.140079   17428 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1113 15:26:12.140096   17428 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1113 15:26:12.156169   17428 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1113 15:26:12.156180   17428 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1113 15:26:12.295268   17428 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1113 15:26:12.295279   17428 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1113 15:26:12.307085   17428 warnings.go:110] "Warning: unrecognized format \"int64\""
+I1113 15:26:12.314134   17428 warnings.go:110] "Warning: unrecognized format \"int32\""
+I1113 15:26:12.319048   17428 warnings.go:110] "Warning: unrecognized format \"int32\""
+NAME: kthena
+LAST DEPLOYED: Fri Nov 13 15:26:14 2026
+NAMESPACE: dev
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+Waiting for deployment kthena-controller-manager to be ready...
+Waiting for deployment "kthena-controller-manager" rollout to finish: 0 of 1 updated replicas are available...
+deployment "kthena-controller-manager" successfully rolled out
+Waiting for deployment kthena-router to be ready...
+deployment "kthena-router" successfully rolled out
+Setting up port-forward to router service...
+Creating test namespace: kthena-e2e-router-x3ljw
+Setting up common components in namespace: kthena-e2e-router-x3ljw
+Deploying LLM Mock DS1.5B Deployment...
+Deploying LLM Mock DS7B Deployment...
+Deploying SGLang Mock Deployment...
+Waiting for deployments to be ready...
+Waiting for kthena-router validating webhook to accept requests...
+Router validating webhook is ready
+Deploying ModelServer DS1.5B...
+Deploying ModelServer DS7B...
+Deploying ModelServer SGLang...
+Common components deployed successfully
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable
+    plugins_redis_test.go:65: Redis is ready
+    plugins_redis_test.go:69: Waiting for kthena-router validating webhook to accept requests
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable/outage_during_traffic
+    plugins_redis_test.go:79: warmed "cvm0s5-0 redis outage baseline kv routing check across outage" (16 tokens) on router-plugin-kvcache-mock-778bbbf89c-dqkfp after 1 attempt(s)
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:79: Found 1 ready router pods
+    plugins_redis_test.go:79: "cvm0s5-0 redis outage baseline kv routing check across outage": router-plugin-kvcache-mock-778bbbf89c-dqkfp selected 50/50 (of 50 logged)
+    plugins_redis_test.go:95: Redis outage: 20 requests answered; latency min 360.368583ms, median 410.094542ms, max 4.584029459s; all: [360.368583ms 377.308208ms 381.272208ms 384.989166ms 390.477125ms 398.286334ms 401.169167ms 401.487416ms 403.042292ms 403.971375ms 410.094542ms 418.046666ms 435.663041ms 437.488125ms 445.895ms 481.396042ms 3.522143s 3.584189584s 4.545081292s 4.584029459s]
+    plugins_redis_test.go:98: 
+        	Error Trace:	./.upstream/kthena/test/e2e/router/plugins_redis_test.go:98
+        	Error:      	"4.584029459s" is not less than "2s"
+        	Test:       	TestSchedulerPluginKVCacheAwareRedisUnavailable/outage_during_traffic
+        	Messages:   	an unreachable Redis must not stall requests
+    plugins_redis_test.go:104: router Redis lookups recovered 100ms after Redis was ready (1 probe requests)
+    plugins_redis_test.go:105: warmed "tsngo0-0 redis outage recovery kv routing check across outage" (16 tokens) on router-plugin-kvcache-mock-778bbbf89c-phtj4 after 1 attempt(s)
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:141: Found 1 ready router pods
+    plugins_redis_test.go:105: Found 1 ready router pods
+    plugins_redis_test.go:105: "tsngo0-0 redis outage recovery kv routing check across outage": router-plugin-kvcache-mock-778bbbf89c-phtj4 selected 50/50 (of 50 logged)
+=== RUN   TestSchedulerPluginKVCacheAwareRedisUnavailable/router_starts_while_Redis_is_down
+    plugins_redis_test.go:111: Waiting for kthena-router validating webhook to accept requests
+    plugins_redis_test.go:114: Found 1 ready router pods
+    plugins_redis_test.go:115: KVCacheAware: config indexMode=redis
+    plugins_redis_test.go:120: 
+        	Error Trace:	./.upstream/kthena/test/e2e/router/plugins_redis_test.go:172
+        	            				./.upstream/kthena/test/e2e/router/plugins_redis_test.go:120
+        	Error:      	Condition never satisfied
+        	Test:       	TestSchedulerPluginKVCacheAwareRedisUnavailable/router_starts_while_Redis_is_down
+        	Messages:   	the router's Redis lookups still fail 60 s after Redis is back
+=== NAME  TestSchedulerPluginKVCacheAwareRedisUnavailable
+    plugins_redis_test.go:338: diag pod kthena-controller-manager-54fd847f4-r2dzm phase=Running ready=true
+    plugins_redis_test.go:338: diag pod kthena-router-78c4685cf6-9rbr6 phase=Running ready=true
+    plugins_redis_test.go:338: diag pod redis-server-7665dc5c88-p547l phase=Running ready=true
+I1113 15:28:40.377464   17427 warnings.go:107] "Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice"
+    plugins_redis_test.go:342: diag redis-server endpoints: [{Addresses:[{IP:10.244.0.33 Hostname: NodeName:0x7871a4690180 TargetRef:&ObjectReference{Kind:Pod,Namespace:dev,Name:redis-server-7665dc5c88-p547l,UID:1e72ab95-0702-426d-97a5-61c930e6f9bd,APIVersion:,ResourceVersion:,FieldPath:,}}] NotReadyAddresses:[] Ports:[{Name:redis-port Port:6379 Protocol:TCP AppProtocol:<nil>}]}]
+    plugins_redis_test.go:344: Found 1 ready router pods
+    plugins_redis_test.go:347: diag router: E1113 23:27:30.434542       1 redis.go:42] Redis connection failed: dial tcp 10.96.93.67:6379: connect: connection refused
+    plugins_redis_test.go:347: diag router: W1113 23:27:30.434558       1 server.go:114] REDIS_HOST is set but Redis connection failed; falling back to local on-flight counter
+    plugins_redis_test.go:347: diag router: I1113 23:27:30.434705       1 kvcache_aware.go:162] KVCacheAware: initializing plugin, raw args length=41
+    plugins_redis_test.go:347: diag router: I1113 23:27:30.434732       1 kvcache_aware.go:184] KVCacheAware: config indexMode=redis, blockSizeToHash=8, maxBlocksToMatch=128, vllmTokenizerPort=8000, sglangTokenizerPort=30000
+    plugins_redis_test.go:347: diag router: E1113 23:27:32.435517       1 redis.go:42] Redis connection failed: dial tcp 10.96.93.67:6379: i/o timeout
+    plugins_redis_test.go:347: diag router: W1113 23:27:32.435563       1 kvcache_aware.go:213] KVCacheAware: Redis client is nil — kvcache-aware scoring will not work
+    plugins_redis_test.go:347: diag router: W1113 23:27:37.995022       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:37.995038       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 17.084µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.060885       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.060897       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 15.583µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.127078       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.127091       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 16.708µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.193931       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.193944       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 15.75µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.262670       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:38.262685       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 20.042µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:40.369869       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:40.369888       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 24.25µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:42.372681       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:42.372710       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 38.917µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:44.370068       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:44.370081       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 16.833µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:46.371891       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:46.371916       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 38.333µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:48.371507       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:48.371537       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 40.542µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:50.371854       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:50.371955       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 107.416µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:52.372137       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:52.372169       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 44.416µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:54.371230       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:54.371252       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 27.458µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:56.372930       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:56.372966       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 48.625µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:27:58.372400       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:27:58.372434       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 38.916µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:00.376201       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:00.376231       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 43.542µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:02.374381       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:02.374413       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 42.834µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:04.369211       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:04.369232       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 23.583µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:06.373223       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:06.373252       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 40.916µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:08.372004       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:08.372039       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 57.625µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:10.372896       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:10.372928       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 44.75µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:12.371605       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:12.371648       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 47.042µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:14.369609       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:14.369637       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 21.167µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:16.370194       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:16.370210       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 20.208µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:18.372817       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:18.372850       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 44.708µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:20.372556       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:20.372590       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 53.333µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:22.373410       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:22.373440       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 41.708µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:24.371507       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:24.371525       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 26.791µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:26.374493       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:26.374523       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 43.5µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:28.373245       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:28.373277       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 41.625µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:30.372142       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:30.372175       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 44.833µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:32.375326       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:32.375361       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 65.375µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:34.372932       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:34.372960       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 41.959µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:36.374319       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:36.374349       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 44.375µs: redis client not initialized
+    plugins_redis_test.go:347: diag router: W1113 23:28:38.371443       1 kvcache_aware.go:438] KVCacheAware.queryRedis: redis client is nil, cannot query
+    plugins_redis_test.go:347: diag router: W1113 23:28:38.371458       1 kvcache_aware.go:357] KVCacheAware.Score: block index query failed after 19.291µs: redis client not initialized
+--- FAIL: TestSchedulerPluginKVCacheAwareRedisUnavailable (117.93s)
+    --- FAIL: TestSchedulerPluginKVCacheAwareRedisUnavailable/outage_during_traffic (34.31s)
+    --- FAIL: TestSchedulerPluginKVCacheAwareRedisUnavailable/router_starts_while_Redis_is_down (71.44s)
+=== RUN   TestSchedulerPluginKVCacheAware
+    plugins_test.go:36: Redis is ready
+    plugins_test.go:42: Waiting for kthena-router validating webhook to accept requests
+    plugins_test.go:54: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:55: Found 1 ready router pods
+    plugins_test.go:56: kvcache-aware hit: warmed pod router-plugin-kvcache-mock-778bbbf89c-9gfgd selected 200/200 (of 200 log lines)
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:71: Found 1 ready router pods
+    plugins_test.go:77: kvcache-aware miss: dominant pod selected 114/200 (of 200 log lines)
+--- PASS: TestSchedulerPluginKVCacheAware (59.02s)
+FAIL
+Cleaning up common components in namespace: kthena-e2e-router-x3ljw
+Common components cleanup completed
+Deleting test namespace: kthena-e2e-router-x3ljw
+Uninstalling kthena from namespace dev
+Stopping port-forward process...
+Stopping metrics port-forward process...
+release "kthena" uninstalled
+FAIL	github.com/volcano-sh/kthena/test/e2e/router	220.274s
+FAIL

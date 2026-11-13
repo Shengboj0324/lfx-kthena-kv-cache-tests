@@ -15,26 +15,26 @@ Baseline: [`0d98344`](https://github.com/volcano-sh/kthena/commit/0d98344f6469fb
 
 `TestSchedulerPluginKVCacheAwareRedisUnavailable` was run against the router built from `0d98344` (unpatched) and from `0d98344` with patches 0001–0002 (patched). Every run's full test output is in [`results/e2e/`](results/e2e/), and CI runs the same test against the patched router.
 
-| Check | Unpatched ([log](results/e2e/unpatched-20261112T021128Z.log)) | Patched, 3 runs ([1](results/e2e/patched-20261112T021504Z.log), [2](results/e2e/patched-20261112T021758Z.log), [3](results/e2e/patched-20261112T022000Z.log)) |
+| Check | Unpatched ([log](results/e2e/unpatched-20261113T232606Z.log)) | Patched, 3 runs ([1](results/e2e/patched-20261113T232954Z.log), [2](results/e2e/patched-20261113T233223Z.log), [3](results/e2e/patched-20261113T233452Z.log)) |
 |---|---|---|
 | cache hits prefer the warmed pod (before any outage) | 50/50 | 50/50, 50/50, 50/50 |
-| Redis scaled to 0: requests answered | 20/20 | 20/20 each |
-| … latency, median / max | 0.40 s / **4.60 s** | 0.56 s / 0.62 s (each run) |
+| Redis scaled to 0: requests answered on the first attempt | 20/20 | 20/20 each |
+| … latency, median / max | 0.41 s / **4.58 s** | 0.56–0.58 s / 0.62–0.63 s |
 | … counted as `stage="redis"` errors | yes | yes |
-| Redis back (empty): router lookups work again | after 0.1 s | after 0.1 s each |
+| Redis back (empty): router lookups work again | first probe, 0.1 s after Redis was ready | same, each run |
 | … new prompt on another pod | 50/50 | 50/50 each |
-| router started while Redis was down, then Redis back | **lookups still failing after 60 s** | lookups after 0.1 s; 50/50 each |
+| router started while Redis was down, then Redis back | **lookups still failing after 60 s** | first probe, 0.1 s; 50/50 each |
 | existing `TestSchedulerPluginKVCacheAware` | pass | pass |
 
-Logs from runs of earlier versions of the test are kept in [`results/e2e/previous-test-version/`](results/e2e/previous-test-version/). They agree with the table, including a fourth patched run with the Redis fixture's CPU request lowered to 100m as in CI.
+The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano at a pinned commit ([`scripts/e2e_env.sh`](scripts/e2e_env.sh)). Logs from runs of earlier versions of the test, which did not yet check first-attempt success, are kept in [`results/e2e/previous-test-version/`](results/e2e/previous-test-version/). They agree with the table, including a patched run with the Redis fixture's CPU request lowered to 100m as in CI.
 
 **CI.** The e2e job runs on private-repository runners with 2 vCPUs. There, upstream's Redis fixture, which requests 1 CPU, cannot be scheduled next to kthena and the system pods: the first CI run timed out waiting for it, in upstream's own `TestSchedulerPluginKVCacheAware` as well. CI therefore sets `E2E_REDIS_CPU_REQUEST=100m`. Only the scheduling request changes.
 
-**What the checks require.** After Redis returns, the test first waits, for up to 60 s, until a probe request passes through the router without a new Redis error, and logs how long that took. Each cache-hit check then waits until all 50 of its requests appear in the router's access log, and requires at least 45 to have selected the warmed pod. That is the 0.9 share of the existing KV-cache test, applied to all 50 requests rather than to however many were logged.
+**What the checks require.** During the outage, every request must return 200 on its first HTTP attempt: the shared request helper retries failures after 1 s, so a status check alone would accept a request whose first attempt failed. After Redis returns, the test first waits, for up to 60 s, until a probe request passes through the router without a new Redis error, and logs how long that took. That time is one observation per run, not a bound. Each cache-hit check then waits until all 50 of its requests appear in the router's access log, and requires at least 45 to have selected the warmed pod. That is the 0.9 share of the existing KV-cache test, applied to all 50 requests rather than to however many were logged.
 
 **Earlier runs.** Before these logged runs, on 2026-11-09, one full unpatched run and two partial ones gave the same picture: maximum outage latency 4.58–4.67 s and startup recovery 32/50. Recovery after an outage, though, failed once (10/50) and passed twice. Their logs were not kept, so only the runs above are evidence.
 
-**The trade-off in patch 0002.** The patched router is slower in the *typical* outage request, because every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from about 4.6 s to 0.6 s.
+**The trade-off in patch 0002.** The patched router is slower in the *typical* outage request, because every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from about 4.6 s to 0.6 s. Neither configuration is faster in every request.
 
 ### Unit (miniredis and a silent TCP listener)
 
@@ -117,8 +117,9 @@ Each run's output, with local paths removed, is written to `results/e2e/<mode>-<
 ## Limitations
 
 - **Routing decisions only.** The simulator in echo mode does no prefill, so these tests show which pod is chosen, not whether its cache saves work. That needs vLLM on a GPU.
-- **Small samples.** One unpatched and three patched logged e2e runs of the current test, on one laptop's kind cluster; CI adds a patched run per push. The 250 ms budget is tested with 64 concurrent requests in a unit test, not under production traffic.
+- **Small samples.** One unpatched and three patched logged e2e runs of the current test, on one laptop's kind cluster; CI adds a patched run per push. Recovery after an outage is measured once per run, and lost ownership reports are not re-sent (see below). The 250 ms budget is tested with 64 concurrent requests in a unit test, not under production traffic.
 - **One Redis topology.** Only one Redis Deployment without persistence was tested; Sentinel and Cluster were not.
+- **Partly pinned setup.** The node image, Volcano, cert-manager, helm and cmctl are pinned, and the cluster name and kubeconfig path can be set with `E2E_CLUSTER` and `E2E_KUBECONFIG`. The kind binary is whatever is installed (v0.30.0 locally, v0.31.0 in CI).
 - **Not proposed upstream.** Nothing has been posted to volcano-sh/kthena yet.
 
 ## Layout

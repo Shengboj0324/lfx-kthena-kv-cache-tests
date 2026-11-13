@@ -7,14 +7,15 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/.upstream/kthena"
 bin="$root/.upstream/bin"
-export GOTOOLCHAIN=auto PATH="$bin:$PATH" KUBECONFIG=/tmp/kubeconfig-e2e
-hub=ghcr.io/volcano-sh tag=latest cluster=kthena-e2e
+source "$root/scripts/e2e_env.sh"
+export GOTOOLCHAIN=auto PATH="$bin:$PATH"
+hub=ghcr.io/volcano-sh tag=latest cluster="$E2E_CLUSTER"
 
 mkdir -p "$bin"
 command -v helm >/dev/null || GOBIN="$bin" go install helm.sh/helm/v3/cmd/helm@v3.19.0
 cd "$dir"
 
-kind get clusters | grep -qx "$cluster" || kind create cluster --name "$cluster"
+kind get clusters | grep -qx "$cluster" || kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE"
 kind get kubeconfig --name "$cluster" > "$KUBECONFIG"
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
 
@@ -32,6 +33,6 @@ helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager \
   --set crds.enabled=true --set startupapicheck.enabled=false
 GOBIN="$bin" go install github.com/cert-manager/cmctl/v2@v2.2.0
 "$bin/cmctl" check api --wait=5m
-curl -fsSL --retry 5 https://raw.githubusercontent.com/volcano-sh/volcano/master/installer/volcano-development.yaml \
+curl -fsSL --retry 5 "https://raw.githubusercontent.com/volcano-sh/volcano/$VOLCANO_REF/installer/volcano-development.yaml" \
   | kubectl apply -f -
 echo "cluster $cluster ready"

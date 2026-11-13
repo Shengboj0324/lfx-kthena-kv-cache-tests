@@ -1,4 +1,4 @@
-From 33bdcb41ff0af1a20aa106893dda08615589f505 Mon Sep 17 00:00:00 2001
+From 2498bc2af066a13ae466cc7bea609c1bddb5e411 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 3/3] test(e2e): cover kvcache-aware routing while Redis is
@@ -37,16 +37,16 @@ lines.
 
 Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
 ---
- test/e2e/router/plugins_redis_test.go | 357 ++++++++++++++++++++++++++
- 1 file changed, 357 insertions(+)
+ test/e2e/router/plugins_redis_test.go | 359 ++++++++++++++++++++++++++
+ 1 file changed, 359 insertions(+)
  create mode 100644 test/e2e/router/plugins_redis_test.go
 
 diff --git a/test/e2e/router/plugins_redis_test.go b/test/e2e/router/plugins_redis_test.go
 new file mode 100644
-index 00000000..fadd7cf9
+index 00000000..74e11e7f
 --- /dev/null
 +++ b/test/e2e/router/plugins_redis_test.go
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,359 @@
 +/*
 +Copyright The Volcano Authors.
 +
@@ -137,6 +137,8 @@ index 00000000..fadd7cf9
 +			resp := utils.SendChatRequestWithRetryQuiet(t, chatURL, model, messages, nil)
 +			latencies = append(latencies, time.Since(start))
 +			require.Equal(t, 200, resp.StatusCode, "request %d during the Redis outage: %s", i, resp.Body)
++			// The helper retries failed requests; every request must succeed on its first attempt.
++			require.Equal(t, 1, resp.Attempts, "request %d during the Redis outage needed a retry", i)
 +		}
 +		slices.Sort(latencies)
 +		t.Logf("Redis outage: %d requests answered; latency min %v, median %v, max %v; all: %v",
