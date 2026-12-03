@@ -1,4 +1,4 @@
-From 2498bc2af066a13ae466cc7bea609c1bddb5e411 Mon Sep 17 00:00:00 2001
+From 833afe56cf198016e93b6e3ea7b2df30cd67ce78 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 3/3] test(e2e): cover kvcache-aware routing while Redis is
@@ -12,11 +12,12 @@ existing three-replica KV-cache fixture:
 After Redis returns, the test waits until a probe request passes through
 the router without a new Redis error (the lookup path has recovered) and
 logs how long that took. Each cache-hit check then waits until every one
-of the 50 requests is in
-the router access log and requires at least 45 to select the warmed pod.
+of the 50 requests is in the router access log and requires at least 45
+to select the warmed pod.
 
 - outage during traffic: cache hits prefer the warmed pod; with Redis
-  scaled to zero every request still succeeds within 2 s and is counted
+  scaled to zero every request succeeds on its first attempt within 2 s
+  and is counted
   in kthena_router_kvcache_aware_errors_total{stage="redis"}; after
   Redis returns (empty, as it has no persistence), a prompt warmed on a
   different pod is routed there.
@@ -24,8 +25,8 @@ the router access log and requires at least 45 to select the warmed pod.
   warmed prompt is routed to its pod without restarting the router.
 
 Each check warms a fresh prompt that starts with a random token and
-waits until the prompt's last complete block is indexed for the warmed
-pod. Prompts with a common first block make every pod that served one
+waits until the prompt's last complete block, hashed with
+kvCacheBlockHashes, is indexed for the warmed pod. Prompts with a common first block make every pod that served one
 of them an owner of that block, and the resulting tie spreads requests;
 checking only the first block, as waitForKVCacheOwnership does, cannot
 tell the two cases apart.
@@ -37,16 +38,16 @@ lines.
 
 Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
 ---
- test/e2e/router/plugins_redis_test.go | 359 ++++++++++++++++++++++++++
- 1 file changed, 359 insertions(+)
+ test/e2e/router/plugins_redis_test.go | 327 ++++++++++++++++++++++++++
+ 1 file changed, 327 insertions(+)
  create mode 100644 test/e2e/router/plugins_redis_test.go
 
 diff --git a/test/e2e/router/plugins_redis_test.go b/test/e2e/router/plugins_redis_test.go
 new file mode 100644
-index 00000000..74e11e7f
+index 00000000..29e3a41e
 --- /dev/null
 +++ b/test/e2e/router/plugins_redis_test.go
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,327 @@
 +/*
 +Copyright The Volcano Authors.
 +
@@ -67,8 +68,6 @@ index 00000000..74e11e7f
 +
 +import (
 +	"context"
-+	"crypto/sha256"
-+	"encoding/binary"
 +	"fmt"
 +	"slices"
 +	"strings"
@@ -79,8 +78,6 @@ index 00000000..74e11e7f
 +	"github.com/stretchr/testify/assert"
 +	"github.com/stretchr/testify/require"
 +	backendmetrics "github.com/volcano-sh/kthena/pkg/kthena-router/backend/metrics"
-+	"github.com/volcano-sh/kthena/pkg/kthena-router/common"
-+	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins/tokenization"
 +	plugincontext "github.com/volcano-sh/kthena/test/e2e/router/router-plugins/context"
 +	"github.com/volcano-sh/kthena/test/e2e/utils"
 +	corev1 "k8s.io/api/core/v1"
@@ -115,7 +112,7 @@ index 00000000..74e11e7f
 +
 +	pods := setupKVCacheFixture(t, testCtx.KubeClient, testNamespace, kthenaNamespace)
 +	_ = utils.CreateModelServerFromFile(t, ctx, testCtx.KthenaClient, plugincontext.TestDataDir, testNamespace, "ModelServer-plugins-kvcache.yaml")
-+	chatURL, metricsURL, restoreCfg := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
++	chatURL, metricsURL, restoreCfg := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureName, plugincontext.ModelName)
 +	t.Cleanup(restoreCfg)
 +	route := utils.CreateModelRouteFromFile(t, ctx, testCtx.KthenaClient, plugincontext.TestDataDir, testNamespace, "ModelRoute-plugins-kvcache.yaml")
 +	model := route.Spec.ModelName
@@ -157,7 +154,7 @@ index 00000000..74e11e7f
 +	t.Run("router starts while Redis is down", func(t *testing.T) {
 +		scaleRedis(t, testCtx.KubeClient, kthenaNamespace, 0)
 +		restarted := time.Now()
-+		chatURL, metricsURL, restore := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureDeploymentName, plugincontext.ModelName)
++		chatURL, metricsURL, restore := utils.ApplySchedulerConfig(t, testCtx.KubeClient, testCtx.KthenaClient, kthenaNamespace, testNamespace, schedulerKVCacheAware, kvCacheFixtureName, plugincontext.ModelName)
 +		t.Cleanup(restore)
 +		// The plugin is constructed, and its startup PING has failed, before this line is logged.
 +		router := utils.GetRouterPod(t, testCtx.KubeClient, kthenaNamespace)
@@ -238,18 +235,7 @@ index 00000000..74e11e7f
 +// prompt whose blocks it already holds does not index them again.
 +func warmUntilIndexed(t *testing.T, pod corev1.Pod, model, base string) string {
 +	t.Helper()
-+	tokenizerPort := utils.AllocateLocalPort(t)
-+	tokenizerPF, err := utils.SetupPortForwardToPod(pod.Namespace, pod.Name, tokenizerPort, "8000")
-+	require.NoError(t, err, "port-forward to tokenizer")
-+	defer tokenizerPF.Close()
-+	tokenizer, err := tokenization.NewRemoteTokenizer(tokenization.RemoteTokenizerConfig{
-+		Engine:   tokenization.EngineVLLM,
-+		Endpoint: "http://127.0.0.1:" + tokenizerPort,
-+		Model:    model,
-+	})
-+	require.NoError(t, err)
-+	extended, ok := tokenizer.(tokenization.ExtendedTokenizer)
-+	require.True(t, ok, "vLLM tokenizer must support chat templates")
++	tokenize := newKVCacheTokenizer(t, pod, model)
 +
 +	redisPort := utils.AllocateLocalPort(t)
 +	redisPF, err := utils.SetupPortForward(kthenaNamespace, redisDeploymentName, redisPort, "6379")
@@ -262,17 +248,11 @@ index 00000000..74e11e7f
 +	deadline := time.Now().Add(kvCacheOwnershipWaitTimeout)
 +	for attempt := 0; time.Now().Before(deadline); attempt++ {
 +		prompt := fmt.Sprintf("%s-%d %s %s", utils.RandomString(6), attempt, base, redisPromptFiller)
-+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-+		tokens, err := extended.TokenizeWithOptions(ctx, tokenization.TokenizeInput{
-+			Type:                tokenization.ChatInput,
-+			Messages:            []common.Message{{Role: "user", Content: prompt}},
-+			AddGenerationPrompt: true,
-+		})
-+		cancel()
-+		require.NoError(t, err, "tokenize %q", prompt)
-+		full := len(tokens.Tokens) / kvCacheBlockSize
-+		require.GreaterOrEqual(t, full, 2, "prompt %q must span at least two blocks", prompt)
-+		key := fmt.Sprintf("%s:%s@%d", kvCacheOwnershipPrefix, model, blockHash(tokens.Tokens[(full-1)*kvCacheBlockSize:full*kvCacheBlockSize]))
++		// The last complete block: its hash is chained to every block before it,
++		// so it is indexed only for a pod that served this exact prompt.
++		hashes := kvCacheBlockHashes(tokenize(prompt), true)
++		require.GreaterOrEqual(t, len(hashes), 2, "prompt %q must span at least two blocks", prompt)
++		key := fmt.Sprintf("%s:%s@%s", kvCacheOwnershipPrefix, model, hashes[len(hashes)-1])
 +
 +		utils.DirectChatToPod(t, pod, model, prompt, 1)
 +		for range 5 {
@@ -280,7 +260,7 @@ index 00000000..74e11e7f
 +			indexed, err := client.HExists(ctx, key, owner).Result()
 +			cancel()
 +			if err == nil && indexed {
-+				t.Logf("warmed %q (%d tokens) on %s after %d attempt(s)", prompt, len(tokens.Tokens), pod.Name, attempt+1)
++				t.Logf("warmed %q (%d blocks) on %s after %d attempt(s)", prompt, len(hashes), pod.Name, attempt+1)
 +				return prompt
 +			}
 +			time.Sleep(time.Second)
@@ -288,17 +268,6 @@ index 00000000..74e11e7f
 +	}
 +	require.FailNow(t, "prompt never indexed", "no prompt starting with %q was indexed for %s", base, owner)
 +	return ""
-+}
-+
-+// blockHash is the Runtime's standardized hash of one block: SHA-256 over the
-+// big-endian uint32 token IDs, first 8 bytes, sign bit cleared.
-+func blockHash(tokens []int) uint64 {
-+	buf := make([]byte, 4*len(tokens))
-+	for i, id := range tokens {
-+		binary.BigEndian.PutUint32(buf[i*4:], uint32(id))
-+	}
-+	sum := sha256.Sum256(buf)
-+	return binary.BigEndian.Uint64(sum[:8]) & 0x7FFFFFFFFFFFFFFF
 +}
 +
 +// scaleRedis scales the Redis Deployment and waits until it has no pods (0) or
@@ -407,5 +376,5 @@ index 00000000..74e11e7f
 +	return false
 +}
 -- 
-2.54.0 (Apple Git-157)
+2.39.3 (Apple Git-145)
 

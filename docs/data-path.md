@@ -1,6 +1,6 @@
 # KV-cache-aware routing and where Redis enters it
 
-References are to [volcano-sh/kthena](https://github.com/volcano-sh/kthena) at [`0d98344`](https://github.com/volcano-sh/kthena/tree/0d98344f6469fbf45db28d5b6c552d9c29889a1e). Line numbers are for the unpatched files.
+References are to [volcano-sh/kthena](https://github.com/volcano-sh/kthena) at [`59ebf4d2`](https://github.com/volcano-sh/kthena/tree/59ebf4d2267321c4c6d72eeb3999bf2da0ce22f6). Line numbers are for the unpatched files.
 
 ## 1. Data path
 
@@ -13,8 +13,8 @@ flowchart LR
 ```
 
 - **What the engine reports.** It publishes an event when it stores or evicts a KV block. The index therefore records what each engine *reported* holding. That is not necessarily what the engine holds now.
-- **What the sidecar does.** It hashes each block on its own: SHA-256 over the big-endian `uint32` token IDs, first 8 bytes, sign bit cleared. It then records the pod as an owner of that hash.
-- **What the router does.** For each request, the `kvcache-aware` plugin tokenizes the prompt and computes the same hashes. It reads all their owners in one Redis pipeline (`queryRedisForBlocks`, `pkg/kthena-router/scheduler/plugins/kvcache_aware.go:430`).
+- **What the sidecar does.** It hashes each block with SHA-256 over the previous block's hash (big-endian `uint64`, for every complete block after the first) and the block's big-endian `uint32` token IDs, keeping the first 8 bytes with the sign bit cleared. Chaining arrived in [volcano-sh/kthena#2155](https://github.com/volcano-sh/kthena/pull/2155). It then records the pod as an owner of that hash.
+- **What the router does.** For each request, the `kvcache-aware` plugin tokenizes the prompt and computes the same hashes. It reads all their owners in one Redis pipeline (`queryRedisForBlocks`, `pkg/kthena-router/scheduler/plugins/kvcache_aware.go:468`).
 
 ## 2. Scoring
 
@@ -39,13 +39,13 @@ Pods without a score get 0. The scheduler adds the weighted scores of all score 
 
 ### 3.1 Redis down when the router starts: scoring stays off
 
-The plugin got its client from `utils.TryGetRedisClient` (`pkg/kthena-router/utils/redis.go:27`). That function pings Redis with a 2 s timeout and returns `nil` on failure. The plugin stored the `nil` and never asked again (`kvcache_aware.go:211-218`). From then on, every request logs `redis client is nil` and gets no score, until the router restarts.
+The plugin got its client from `utils.TryGetRedisClient` (`pkg/kthena-router/utils/redis.go:40`). That function pings Redis with a 2 s timeout and returns `nil` on failure. The plugin stored the `nil` and never asked again (`kvcache_aware.go:211-217`). From then on, every request logs `redis client is nil` and gets no score, until the router restarts.
 
 In Kubernetes the router and Redis start independently, so this race happens whenever the router wins it: a fresh install, a node restart, or Redis being rescheduled while the router restarts. The e2e suite never saw it because its helper `ensureRedis` always makes Redis ready before the router starts.
 
-**Fix (patch 0001).** go-redis dials lazily and redials on every command, so the client can simply be kept. `NewRedisClient` always returns the client along with the PING result, and the plugin uses it.
+**Fix (patch 0001).** go-redis dials lazily and redials on every command, so the client can simply be kept. The plugin builds its client with upstream's `NewRedisClient`, which does not connect, and only logs the result of a startup PING.
 
-`TryGetRedisClient` is left unchanged for the in-flight counter in `cmd/kthena-router/app/server.go:110`. That caller deliberately falls back to a local counter for the life of the process.
+`TryGetRedisClient` is left unchanged for the in-flight counter in `cmd/kthena-router/app/server.go:115`. That caller deliberately falls back to a local counter for the life of the process.
 
 ### 3.2 Redis unresponsive: each request waits seconds
 
@@ -69,6 +69,6 @@ The index records ownership *reported* by engines, and it is advisory:
 
 - **Lost reports.** Events emitted while the sidecar cannot reach Redis are not written. The engine emits `BlockStored` only when it stores a block, so blocks it still holds are not reported again.
 - **Stale reports.** Ownership written before a pod restarted is dropped by comparing it against the pod's container start time (`freshOwners`). Ownership of blocks the engine has evicted stays until the eviction event arrives.
-- **Shared blocks.** Prompts with a common prefix share the owners of the blocks it covers. In the e2e fixture, prompts are short enough that this can decide routing (see [test-design.md](test-design.md#2-pitfall-found-while-writing-the-test)). Because blocks are also hashed on their own, not chained to the blocks before them, an identical block later in two unrelated prompts is shared as well.
+- **Shared blocks.** Prompts with a common prefix share the owners of the blocks it covers. In the e2e fixture, prompts are short enough that this can decide routing (see [test-design.md](test-design.md#2-pitfall-found-while-writing-the-test)). Since #2155 each block's hash is chained to the blocks before it, so a block later in two prompts is shared only if everything before it matches too; the first block is still shared by any two prompts that start alike.
 
 The tests here assert routing *decisions* against the index. Whether the selected engine really reuses its cache, and so saves prefill time, needs a real vLLM on a GPU.

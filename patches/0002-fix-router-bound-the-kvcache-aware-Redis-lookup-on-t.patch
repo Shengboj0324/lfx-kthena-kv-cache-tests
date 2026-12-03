@@ -1,4 +1,4 @@
-From 87af6db085a14b422e0b683e7f2bbe6ae626c0c1 Mon Sep 17 00:00:00 2001
+From d02ebd5118b75c7a56cc023acfa5245dbc94b4b6 Mon Sep 17 00:00:00 2001
 From: Shengboj0324 <shengbojmicheal8866@gmail.com>
 Date: Mon, 9 Nov 2026 21:21:29 -0800
 Subject: [PATCH 2/3] fix(router): bound the kvcache-aware Redis lookup on the
@@ -32,7 +32,7 @@ Signed-off-by: Shengboj0324 <shengbojmicheal8866@gmail.com>
  3 files changed, 112 insertions(+), 4 deletions(-)
 
 diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
-index 773da919..f37e78aa 100644
+index 47891a84..e63f781a 100644
 --- a/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
 +++ b/pkg/kthena-router/scheduler/plugins/kvcache_aware.go
 @@ -75,6 +75,11 @@ const (
@@ -47,7 +47,7 @@ index 773da919..f37e78aa 100644
  	kvCacheGCInterval = time.Hour
  	kvCacheGCScanSize = int64(100)
  
-@@ -432,7 +437,7 @@ func (t *KVCacheAware) queryMemoryForBlocks(blockHashes []uint64, modelName stri
+@@ -472,7 +477,7 @@ func (t *KVCacheAware) queryMemoryForBlocks(blockHashes []uint64, modelName stri
  // Returns a map from block hash to the pod.namespace owner identifiers that have cached it.
  // ownerStartedAt carries each candidate's container start time, used to drop stale ownership.
  func (t *KVCacheAware) queryRedisForBlocks(blockHashes []uint64, modelName string, ownerStartedAt map[string]int64) (map[uint64][]string, error) {
@@ -57,7 +57,7 @@ index 773da919..f37e78aa 100644
  
  	blockToPods := make(map[uint64][]string)
 diff --git a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
-index b6d27dca..b32f95fb 100644
+index b6d27dca..9e2eab1d 100644
 --- a/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
 +++ b/pkg/kthena-router/scheduler/plugins/kvcache_aware_redis_test.go
 @@ -21,7 +21,9 @@ import (
@@ -106,7 +106,7 @@ index b6d27dca..b32f95fb 100644
 +	t.Setenv("REDIS_PORT", port)
 +
 +	f := newRedisOutageFixture(t, "kvcache-redis-unresponsive")
-+	f.plugin.redisClient, _ = utils.NewRedisClient()
++	f.plugin.redisClient = utils.NewRedisClient()
 +	t.Cleanup(func() { _ = f.plugin.redisClient.Close() })
 +
 +	for i := range 2 {
@@ -143,7 +143,7 @@ index b6d27dca..b32f95fb 100644
 +
 +	const n = 64
 +	f := newRedisOutageFixture(t, "kvcache-redis-concurrent")
-+	f.plugin.redisClient, _ = utils.NewRedisClient()
++	f.plugin.redisClient = utils.NewRedisClient()
 +	t.Cleanup(func() { _ = f.plugin.redisClient.Close() })
 +	before := counterValue(t, &metrics.DefaultMetrics.KVCacheErrorsTotal, f.model, metrics.StageRedis)
 +
@@ -178,29 +178,33 @@ index b6d27dca..b32f95fb 100644
 +	}
 +}
 diff --git a/pkg/kthena-router/utils/redis.go b/pkg/kthena-router/utils/redis.go
-index b9dffa68..b3a2f3a5 100644
+index 7e5b572b..eccaf0b8 100644
 --- a/pkg/kthena-router/utils/redis.go
 +++ b/pkg/kthena-router/utils/redis.go
-@@ -28,11 +28,16 @@ import (
- // result of a startup PING. The client is returned even when the PING fails:
- // go-redis dials lazily and redials on every command, so the same client starts
- // working once Redis becomes reachable.
+@@ -25,15 +25,20 @@ import (
+ )
+ 
+ // NewRedisClient builds a client from REDIS_HOST, REDIS_PORT and REDIS_PASSWORD without connecting.
 +//
 +// Commands honour the deadline of their context. Without ContextTimeoutEnabled,
 +// go-redis applies its own 3 s read timeout instead, so a caller's shorter
 +// deadline would not bound a command on an unresponsive connection.
- func NewRedisClient() (*redis.Client, error) {
- 	client := redis.NewClient(&redis.Options{
--		Addr:     LoadEnv("REDIS_HOST", "redis-server") + ":" + LoadEnv("REDIS_PORT", "6379"),
--		Password: LoadEnv("REDIS_PASSWORD", ""),
+ func NewRedisClient() *redis.Client {
+ 	redisHost := LoadEnv("REDIS_HOST", "redis-server")
+ 	redisPort := LoadEnv("REDIS_PORT", "6379")
+ 	redisPassword := LoadEnv("REDIS_PASSWORD", "")
+ 
+ 	return redis.NewClient(&redis.Options{
+-		Addr:     redisHost + ":" + redisPort,
+-		Password: redisPassword,
 -		DB:       0,
-+		Addr:                  LoadEnv("REDIS_HOST", "redis-server") + ":" + LoadEnv("REDIS_PORT", "6379"),
-+		Password:              LoadEnv("REDIS_PASSWORD", ""),
++		Addr:                  redisHost + ":" + redisPort,
++		Password:              redisPassword,
 +		DB:                    0,
 +		ContextTimeoutEnabled: true,
  	})
+ }
  
- 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 -- 
-2.54.0 (Apple Git-157)
+2.39.3 (Apple Git-145)
 

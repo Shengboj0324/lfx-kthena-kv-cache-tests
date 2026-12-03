@@ -7,26 +7,26 @@ The existing e2e helper always makes Redis ready before the router starts, and n
 1. **A router that starts before Redis never uses the cache.** The plugin keeps the `nil` client returned by a failed startup ping. KV-cache routing stays off until the router restarts.
 2. **An unresponsive Redis adds seconds to requests.** The per-request lookup ignores its own 5 s context: go-redis is configured without `ContextTimeoutEnabled`. Against a Redis that does not reply, each request waits 6.04 s. When Redis is scaled to zero in kind, some requests wait 3.6–4.6 s.
 
-Baseline: [`0d98344`](https://github.com/volcano-sh/kthena/commit/0d98344f6469fbf45db28d5b6c552d9c29889a1e). No open PR covers Redis being unavailable to the router. The open PRs listed under [Overlap](#overlap) cover nearby areas.
+Baseline: [`59ebf4d2`](https://github.com/volcano-sh/kthena/commit/59ebf4d2267321c4c6d72eeb3999bf2da0ce22f6), upstream main on 2026-12-03. No open PR covers Redis being unavailable to the router. The open PRs listed under [Overlap](#overlap) cover nearby areas.
 
 ## Results
 
 ### End to end (kind, three `llm-d-inference-sim` replicas with the Runtime sidecar)
 
-`TestSchedulerPluginKVCacheAwareRedisUnavailable` was run against the router built from `0d98344` (unpatched) and from `0d98344` with patches 0001–0002 (patched). Every run's full test output is in [`results/e2e/`](results/e2e/), and CI runs the same test against the patched router.
+`TestSchedulerPluginKVCacheAwareRedisUnavailable` was run against the router built from `59ebf4d2` (unpatched) and from `59ebf4d2` with patches 0001–0002 (patched). Every run's full test output is in [`results/e2e/`](results/e2e/), and CI runs the same test against the patched router.
 
-| Check | Unpatched ([log](results/e2e/unpatched-20261113T232606Z.log)) | Patched, 3 runs ([1](results/e2e/patched-20261113T232954Z.log), [2](results/e2e/patched-20261113T233223Z.log), [3](results/e2e/patched-20261113T233452Z.log)) |
+| Check | Unpatched ([log](results/e2e/unpatched-20261203T223318Z.log)) | Patched, 3 runs ([1](results/e2e/patched-20261203T223721Z.log), [2](results/e2e/patched-20261203T223954Z.log), [3](results/e2e/patched-20261203T224224Z.log)) |
 |---|---|---|
 | cache hits prefer the warmed pod (before any outage) | 50/50 | 50/50, 50/50, 50/50 |
 | Redis scaled to 0: requests answered on the first attempt | 20/20 | 20/20 each |
-| … latency, median / max | 0.41 s / **4.58 s** | 0.56–0.58 s / 0.62–0.63 s |
+| … latency, median / max | 0.17 s / **4.64 s** | 0.56–0.58 s / 0.62–0.63 s |
 | … counted as `stage="redis"` errors | yes | yes |
 | Redis back (empty): router lookups work again | first probe, 0.1 s after Redis was ready | same, each run |
 | … new prompt on another pod | 50/50 | 50/50 each |
 | router started while Redis was down, then Redis back | **lookups still failing after 60 s** | first probe, 0.1 s; 50/50 each |
 | existing `TestSchedulerPluginKVCacheAware` | pass | pass |
 
-The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano at a pinned commit ([`scripts/e2e_env.sh`](scripts/e2e_env.sh)). Logs from runs of earlier versions of the test, which did not yet check first-attempt success, are kept in [`results/e2e/previous-test-version/`](results/e2e/previous-test-version/). They agree with the table, including a patched run with the Redis fixture's CPU request lowered to 100m as in CI.
+The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano at a pinned commit ([`scripts/e2e_env.sh`](scripts/e2e_env.sh)). Earlier logs are kept in [`results/e2e/previous-test-version/`](results/e2e/previous-test-version/): runs of this test at the previous pin `0d98344` (2026-11-13), and runs of earlier versions of the test, which did not yet check first-attempt success. They agree with the table, including a patched run with the Redis fixture's CPU request lowered to 100m as in CI. At the previous pin the unpatched median outage latency was 0.41 s; the maximum, 4.58 s, matches.
 
 **CI.** The e2e job runs on private-repository runners with 2 vCPUs. There, upstream's Redis fixture, which requests 1 CPU, cannot be scheduled next to kthena and the system pods: the first CI run timed out waiting for it, in upstream's own `TestSchedulerPluginKVCacheAware` as well. CI therefore sets `E2E_REDIS_CPU_REQUEST=100m`. Only the scheduling request changes.
 
@@ -34,7 +34,7 @@ The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano 
 
 **Earlier runs.** Before these logged runs, on 2026-11-09, one full unpatched run and two partial ones gave the same picture: maximum outage latency 4.58–4.67 s and startup recovery 32/50. Recovery after an outage, though, failed once (10/50) and passed twice. Their logs were not kept, so only the runs above are evidence.
 
-**The trade-off in patch 0002.** The patched router is slower in the *typical* outage request, because every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from about 4.6 s to 0.6 s. Neither configuration is faster in every request.
+**The trade-off in patch 0002.** The patched router is slower in the *typical* outage request, because every lookup now waits up to the 250 ms budget. In exchange, the worst case drops from about 4.6 s to 0.6 s. Neither configuration is faster in every request: in the current logs the unpatched median is 0.17 s against 0.56–0.58 s patched.
 
 ### Unit (miniredis and a silent TCP listener)
 
@@ -42,7 +42,7 @@ The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano 
 |---|---|---|
 | `TestKVCacheAware_RedisUnreachableAtStartup` | **fail**: plugin dropped its Redis client | pass |
 | `TestKVCacheAware_RedisOutageDuringTraffic` | pass | pass |
-| `TestKVCacheAware_UnresponsiveRedisIsBounded` | **6.04 s** per request (same probe on the unpatched client; the test itself needs 0001's `NewRedisClient`) | pass: 0.25 s |
+| `TestKVCacheAware_UnresponsiveRedisIsBounded` | **6.04 s** per request (the same pipelined lookup with upstream's client at `59ebf4d2`; the test itself needs patch 0001's fixture) | pass: 0.25 s |
 | `TestKVCacheAware_UnresponsiveRedisIsBoundedUnderConcurrency` | — | pass: 64 simultaneous requests, slowest 0.26 s, all counted as errors |
 | `TestNewRedisClientReconnectsAfterFailedStartupPing` | (new function) | pass |
 | all of `pkg/kthena-router/...`, `cmd/kthena-router/...` | — | pass on Linux; on macOS two upstream subscriber tests fail with or without the patches, because they dial `127.0.0.2` |
@@ -52,7 +52,7 @@ The runs use kind with the pinned node image `kindest/node:v1.34.0` and Volcano 
 
 | Patch | Change |
 |---|---|
-| [0001 fix(router): keep the kvcache-aware Redis client when Redis is down at startup](patches/0001-fix-router-keep-the-kvcache-aware-Redis-client-when-.patch) | `utils.NewRedisClient` returns the client together with the ping result, and the plugin keeps the client. go-redis redials on every command. `TryGetRedisClient` keeps its behaviour for the in-flight counter, which falls back to a local counter by design. |
+| [0001 fix(router): keep the kvcache-aware Redis client when Redis is down at startup](patches/0001-fix-router-keep-the-kvcache-aware-Redis-client-when-.patch) | The plugin builds its client with upstream's `utils.NewRedisClient`, which does not connect, and keeps it when the startup PING fails; go-redis redials on every command. `TryGetRedisClient` keeps its behaviour for the in-flight counter, which falls back to a local counter by design. |
 | [0002 fix(router): bound the kvcache-aware Redis lookup on the request path](patches/0002-fix-router-bound-the-kvcache-aware-Redis-lookup-on-t.patch) | `ContextTimeoutEnabled: true`, and a 250 ms lookup budget instead of 5 s. A healthy Redis answers in about 1 ms. Past the budget, the request is routed without the cache hint, as on any Redis error. |
 | [0003 test(e2e): cover kvcache-aware routing while Redis is unavailable](patches/0003-test-e2e-cover-kvcache-aware-routing-while-Redis-is-.patch) | The e2e test above, in a new file `test/e2e/router/plugins_redis_test.go`. It edits no existing file, so it does not conflict with [volcano-sh/kthena#1923](https://github.com/volcano-sh/kthena/pull/1923), which edits `plugins_test.go`. |
 
@@ -110,7 +110,10 @@ Each run's output, with local paths removed, is written to `results/e2e/<mode>-<
 
 ## Overlap
 
-- [volcano-sh/kthena#1923](https://github.com/volcano-sh/kthena/pull/1923) covers prefix matching and eviction; it is a different file.
+- [volcano-sh/kthena#1923](https://github.com/volcano-sh/kthena/pull/1923), merged, covers prefix matching and eviction in a different file.
+- [volcano-sh/kthena#2155](https://github.com/volcano-sh/kthena/pull/2155), merged, chains block hashes to their prefixes. The e2e test here uses its `kvCacheBlockHashes` helper to find a prompt's last block.
+- [volcano-sh/kthena#2038](https://github.com/volcano-sh/kthena/pull/2038), open, handles partial Redis pipeline errors in scoring, a different failure from the two fixed here.
+- Upstream's `NewRedisClient` (2026-11-16) builds a client without connecting; patch 0001 now uses it instead of adding its own.
 - [volcano-sh/kthena#1620](https://github.com/volcano-sh/kthena/pull/1620) covers retries in the Runtime sidecar, the write side of the same outage.
 - [volcano-sh/kthena#1551](https://github.com/volcano-sh/kthena/pull/1551) moves `ensureRedis` into `test/e2e/utils`; whichever lands second adjusts one call.
 
@@ -125,7 +128,7 @@ Each run's output, with local paths removed, is written to `results/e2e/<mode>-<
 ## Layout
 
 ```
-patches/        three git format-patch files against 0d98344 (two fixes, one e2e test)
+patches/        three git format-patch files against 59ebf4d2 (two fixes, one e2e test)
 scripts/        fetch_upstream.sh, test.sh (unit), e2e_cluster.sh, e2e_router_image.sh, e2e.sh
 docs/           data-path.md (index, scoring, both failure modes), test-design.md (tests, thresholds, pitfall)
 UPSTREAM_SHA    pinned volcano-sh/kthena commit
